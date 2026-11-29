@@ -7,7 +7,6 @@ using Printf: @printf, @sprintf
 using Dates: Dates
 using Distributed: Distributed, procs, addprocs, remotecall_fetch, remotecall
 using Serialization: serialize, deserialize
-using StatsBase: mean
 using StyledStrings: @styled_str
 using DispatchDoctor: @unstable
 using Logging: AbstractLogger
@@ -689,54 +688,6 @@ function drain_external_stop!(stop::ExternalStop)
     return nothing
 end
 
-"""
-This struct is used to monitor resources.
-
-Whenever we check a channel, we record if it was empty or not.
-This gives us a measure for how much of a bottleneck there is
-at the head worker.
-"""
-Base.@kwdef mutable struct ResourceMonitor
-    population_ready::Vector{Bool} = Bool[]
-    max_recordings::Int
-    start_reporting_at::Int
-    window_size::Int
-end
-
-function record_channel_state!(monitor::ResourceMonitor, state)
-    push!(monitor.population_ready, state)
-    if length(monitor.population_ready) > monitor.max_recordings
-        popfirst!(monitor.population_ready)
-    end
-    return nothing
-end
-
-function estimate_work_fraction(monitor::ResourceMonitor)::Float64
-    if length(monitor.population_ready) <= monitor.start_reporting_at
-        return 0.0  # Can't estimate from only one interval, due to JIT.
-    end
-    return mean(monitor.population_ready[(end - (monitor.window_size - 1)):end])
-end
-
-function get_load_string(; head_node_occupation::Float64, parallelism=:serial)
-    if parallelism == :serial || head_node_occupation == 0.0
-        return ""
-    end
-    return ""
-    ## TODO: Debug why populations are always ready
-    # out = @sprintf("Head worker occupation: %.1f%%", head_node_occupation * 100)
-
-    # raise_usage_warning = head_node_occupation > 0.4
-    # if raise_usage_warning
-    #     out *= "."
-    #     out *= " This is high, and will prevent efficient resource usage."
-    #     out *= " Increase `ncycles_per_iteration` to reduce load on head worker."
-    # end
-
-    # out *= "\n"
-    # return out
-end
-
 function update_progress_bar!(
     progress_bar::WrappedProgressBar,
     iterations_elapsed::Int,
@@ -744,8 +695,6 @@ function update_progress_bar!(
     dataset::Dataset{T,L},
     options::AbstractOptions,
     equation_speed::Vector{Float32},
-    head_node_occupation::Float64,
-    parallelism=:serial,
 ) where {T,L}
     # TODO - include command about "q" here.
     load_string = if length(equation_speed) > 0
@@ -757,7 +706,6 @@ function update_progress_bar!(
     else
         @sprintf("Full dataset evaluations per second: [.....]. ")
     end
-    load_string *= get_load_string(; head_node_occupation, parallelism)
     if options.input_stream != devnull
         load_string *= @sprintf("Press 'q' and then <enter> to stop execution early.")
     end
@@ -779,8 +727,6 @@ function print_search_state(
     equation_speed::Vector{Float32},
     total_cycles::Int,
     cycles_remaining::Vector{Int},
-    head_node_occupation::Float64,
-    parallelism=:serial,
     width::Union{Integer,Nothing}=nothing,
 )
     twidth = (width === nothing) ? 100 : max(100, width::Integer)
@@ -789,8 +735,6 @@ function print_search_state(
 
     @printf("\n")
     @printf("Expressions evaluated per second: %.3e\n", round(average_speed, sigdigits=3))
-    load_string = get_load_string(; head_node_occupation, parallelism)
-    print(load_string)
     cycles_elapsed = total_cycles * nout - sum(cycles_remaining)
     iterations_elapsed = cycles_elapsed ÷ options.populations
     total_iterations = (total_cycles * nout) ÷ options.populations

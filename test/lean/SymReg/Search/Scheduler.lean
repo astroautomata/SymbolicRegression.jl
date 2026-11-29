@@ -10,7 +10,7 @@ inductive Parallelism where
   | serial | multithreading | multiprocessing
   deriving DecidableEq, Repr
 
-/-- `src/SearchUtils.jl:304,905-912`; population evolution is supplied by the caller. -/
+/-- `src/SearchUtils.jl:304,849-856`; population evolution is supplied by the caller. -/
 structure Reply where
   population : List Member
   bestSeen : Hof
@@ -38,7 +38,7 @@ structure Cell where
   lastPopulation : List Member
   evaluations : JF
 
-/-- Scheduler projection of `SearchState`, `src/SearchUtils.jl:873-903`.
+/-- Scheduler projection of `SearchState`, `src/SearchUtils.jl:817-847`.
 Indices are zero based; `receipts` stores (population, generation) in reverse order. -/
 structure OutputState where
   remaining : Nat

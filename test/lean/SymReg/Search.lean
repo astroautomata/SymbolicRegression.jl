@@ -248,18 +248,6 @@ def entries : List Entry := [
     statement := "An eligible poll drains its successful read prefix and requests stop exactly if already latched or a consumed byte matches. A throttled or disabled check leaves the descriptor unchanged; a final drain consumes the readable prefix without changing the latch or timestamp."
     preconditions := "OS poll/read outcomes supplied to the model; descriptor within platform representation."
     status := .proven, prop := ``external_conditions, thm := some ``external_conditions_holds },
-  { id := "search-monitor-capacity", juliaFile := "src/SearchUtils.jl", juliaFns := ["ResourceMonitor", "record_channel_state!"]
-    statement := "Recording one readiness sample retains the newest entries up to capacity, in their original order."
-    preconditions := "History already fits max_recordings; nonnegative capacity."
-    status := .proven, prop := ``monitor_capacity, thm := some ``monitor_capacity_holds },
-  { id := "search-monitor-startup", juliaFile := "src/SearchUtils.jl", juliaFns := ["estimate_work_fraction"]
-    statement := "Work fraction is zero through the reporting threshold and is one immediately past it when the one-sample trailing window is ready."
-    preconditions := "The positive reporting case uses window_size=1."
-    status := .proven, prop := ``monitor_startup, thm := some ``monitor_startup_holds },
-  { id := "search-monitor-window", juliaFile := "src/SearchUtils.jl", juliaFns := ["estimate_work_fraction", "get_load_string"]
-    statement := "After startup the work fraction is the Float64 mean of the history's trailing window, counting only true samples."
-    preconditions := "The window fits the history."
-    status := .proven, prop := ``monitor_window, thm := some ``monitor_window_holds },
   { id := "search-progress", juliaFile := "src/SearchUtils.jl", juliaFns := ["update_progress_bar!", "print_search_state"]
     statement := "With zero remaining cycles and positive population count, reported completed iterations equal niterations*number_of_outputs."
     preconditions := "Positive population count; nonnegative nonoverflowing counters; terminal rendering external."

@@ -431,9 +431,6 @@ using .SearchUtilsModule:
     check_external_stop,
     latch_external_stop!,
     drain_external_stop!,
-    ResourceMonitor,
-    record_channel_state!,
-    estimate_work_fraction,
     update_progress_bar!,
     print_search_state,
     load_saved_hall_of_fame,
@@ -1114,7 +1111,6 @@ function _main_search_loop!(
             nothing
         end
     kappa = 0
-    head_node_occupation = 0.0
     need_poll =
         options.timeout_in_seconds !== nothing ||
         state.stdin_reader.can_read_user_input ||
@@ -1309,8 +1305,6 @@ function _main_search_loop!(
                         only(datasets),
                         options,
                         equation_speed,
-                        head_node_occupation,
-                        ropt.parallelism,
                     )
                 end
             end
@@ -1352,8 +1346,6 @@ function _main_search_loop!(
                     equation_speed,
                     total_cycles,
                     state.cycles_remaining,
-                    head_node_occupation,
-                    parallelism=ropt.parallelism,
                     width=options.terminal_width,
                 )
             end
