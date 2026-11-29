@@ -20,7 +20,6 @@
         equation_speed=Float32[1.0],
         total_cycles=total_cycles,
         cycles_remaining=cycles_remaining,
-        head_node_occupation=0.0,
     )
 
     # A single completed population-cycle is only a partial iteration,

@@ -220,7 +220,7 @@ structure LogPayload where
   outputs : List (String × ScalarPayload)
   numEvals : JF
 
--- Source: src/Logging.jl:99-114; src/SearchUtils.jl:895
+-- Source: src/Logging.jl:99-114; src/SearchUtils.jl:839
 -- d = Ref(Dict{String,Any}())
 -- for i in eachindex(datasets, state.halls_of_fame)
 --     out = _log_scalars(;
