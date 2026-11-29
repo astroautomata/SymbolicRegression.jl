@@ -1059,6 +1059,17 @@ function _warmup_search!(
     end
     return nothing
 end
+function _start_done_listener(state::AbstractSearchState, done_ch::Channel, j::Int, i::Int)
+    return @filtered_async begin
+        try
+            put!(state.channels[j][i], fetch(state.worker_output[j][i]))
+            put!(done_ch, (j, i, true))
+        catch ex
+            put!(done_ch, (j, i, false))
+            rethrow(ex)
+        end
+    end
+end
 function _main_search_loop!(
     state::AbstractSearchState{T,L,N},
     datasets,
@@ -1090,59 +1101,36 @@ function _main_search_loop!(
     done_ch =
         if ropt.parallelism in (:multiprocessing, :multithreading) &&
             sum(state.cycles_remaining) > 0
-            ch = Channel{Tuple{Int,Int,Bool}}(options.populations * nout + 1)
+            num_populations = options.populations * nout
+            ch = Channel{Tuple{Int,Int,Bool}}(num_populations)
             for j in 1:nout, i in 1:(options.populations)
-                # Start listening for each population to finish:
-                t = let j = j, i = i, ch = ch
-                    @filtered_async begin
-                        try
-                            put!(state.channels[j][i], fetch(state.worker_output[j][i]))
-                            put!(ch, (j, i, true))
-                        catch ex
-                            put!(ch, (j, i, false))
-                            rethrow(ex)
-                        end
-                    end
-                end
-                push!(state.tasks[j], t)
+                push!(state.tasks[j], _start_done_listener(state, ch, j, i))
             end
             ch
         else
             nothing
         end
     kappa = 0
-    need_poll =
+    needs_periodic_checks =
         options.timeout_in_seconds !== nothing ||
         state.stdin_reader.can_read_user_input ||
         external_stop(ropt) !== nothing ||
         (ropt.verbosity > 0 && !ropt.progress)
     while sum(state.cycles_remaining) > 0
-        j = 1
-        i = 1
         population_ready = false
         if ropt.parallelism in (:multiprocessing, :multithreading)
             ch = done_ch::Channel{Tuple{Int,Int,Bool}}
-            if !isready(ch)
-                if need_poll
-                    timedwait(() -> isready(ch), 0.02; pollint=0.002)
-                else
-                    wait(ch)
-                end
+            if needs_periodic_checks
+                timedwait(() -> isready(ch), 0.02; pollint=0.002)
+            else
+                wait(ch)
             end
+            # A timed wait can return before any population finishes.
             if isready(ch)
-                j, i, task_ok = take!(ch)
-                if !task_ok || istaskfailed(state.tasks[j][i])
-                    fetch(state.tasks[j][i])
-                    if istaskfailed(state.tasks[j][i])
-                        error("Task failed for population")
-                    end
-                else
-                    if state.cycles_remaining[j] > 0
-                        population_ready = true
-                    elseif isready(state.channels[j][i])
-                        take!(state.channels[j][i])
-                    end
-                end
+                j, i, listener_ok = take!(ch)
+                # `fetch` rethrows the worker's error.
+                !listener_ok && fetch(state.tasks[j][i])
+                population_ready = listener_ok && state.cycles_remaining[j] > 0
             end
         else
             kappa += 1
@@ -1277,18 +1265,9 @@ function _main_search_loop!(
                         )
                     end
                 if ropt.parallelism in (:multiprocessing, :multithreading)
-                    ch = done_ch::Channel{Tuple{Int,Int,Bool}}
-                    state.tasks[j][i] = let j = j, i = i, ch = ch
-                        @filtered_async begin
-                            try
-                                put!(state.channels[j][i], fetch(state.worker_output[j][i]))
-                                put!(ch, (j, i, true))
-                            catch ex
-                                put!(ch, (j, i, false))
-                                rethrow(ex)
-                            end
-                        end
-                    end
+                    state.tasks[j][i] = _start_done_listener(
+                        state, done_ch::Channel{Tuple{Int,Int,Bool}}, j, i
+                    )
                 end
 
                 total_cycles = ropt.niterations * options.populations
@@ -1312,6 +1291,7 @@ function _main_search_loop!(
                 logging_callback!(ropt.logger; state, datasets, ropt, options)
             end
         end
+        yield()
 
         ################################################################
         ## Search statistics

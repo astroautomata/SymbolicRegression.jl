@@ -281,8 +281,8 @@ def entries : List Entry := [
     preconditions := "No conflicting supplied options; date formatting and random run-id suffix are external inputs."
     status := .todo, prop := ``runtime_conditions
     notes := "Needs environment timeout parsing and the explicit-ID branch bypassing timestamp and RNG services." },
-  { id := "search-event-channel", juliaFile := "src/SymbolicRegression.jl", juliaFns := ["_main_search_loop!"]
-    statement := "The event-driven done_ch completion channel stays bounded by populations (never blocking capacity populations*nout+1), preserves cycle budget, receipt uniqueness, and one-in-flight balance on healthy completions, and propagates failed-task events."
+  { id := "search-event-channel", juliaFile := "src/SymbolicRegression.jl", juliaFns := ["_main_search_loop!", "_start_done_listener"]
+    statement := "The event-driven done_ch completion channel stays bounded by populations*nout, its capacity, so a listener's post never blocks; it preserves cycle budget, receipt uniqueness, and one-in-flight balance on healthy completions, and propagates failed-task events."
     preconditions := "Each running listener posts at most once per launch for a population index in 0..populations-1."
     status := .proven, prop := ``event_channel_sound, thm := some ``event_channel_sound_holds },
   { id := "search-single-copy-handoff", juliaFile := "src/SymbolicRegression.jl", juliaFns := ["_main_search_loop!"]

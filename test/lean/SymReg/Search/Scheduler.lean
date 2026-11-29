@@ -458,7 +458,7 @@ theorem consumeDone_preserves (populations total : Nat) (es : EventState)
         fun i => collect_cell_balance _ _ _ _ _ _ (hbal i)⟩
 
 /-- Property `search-event-channel`: `done_ch` starts empty with `EventInvariant`, stays
-bounded by `populations` (never filling capacity `populations + 1`), preserves `Budget`,
+bounded by `populations` (so a post never blocks on capacity `populations`), preserves `Budget`,
 `ReceiptInvariant`, and `CellBalance` across every post/consume step, and signals `none`
 on failed-task notifications instead of ignoring them. -/
 def event_channel_sound : Prop :=
