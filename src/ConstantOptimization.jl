@@ -137,6 +137,9 @@ end
 function extract_optimizable_gradient(grad, ex::Expression, refs)
     return extract_gradient(grad, ex)
 end
+function extract_optimizable_gradient(grad::Expression, ::Expression, refs)
+    return first(get_scalar_constants(grad))
+end
 
 @unstable function optimize_constants(
     dataset::Dataset{T,L},
@@ -287,7 +290,7 @@ const CachedPrep = PerTaskCache{Dict{UInt,Any}}()
 end
 
 function (g::GradEvaluator{<:Any,AD})(_, G, x::AbstractVector) where {AD}
-    AD isa AutoEnzyme && error("Please load the `Enzyme.jl` package.")
+    AD <: AutoEnzyme && error("Please load the `Enzyme.jl` package.")
     set_optimizable_parameters!(g.e.tree, x, g.e.refs)
     maybe_prep = isnothing(g.prep) ? () : (g.prep,)
     (val, grad) = value_and_gradient(g.e.ctx, maybe_prep..., g.backend, g.e.tree)
