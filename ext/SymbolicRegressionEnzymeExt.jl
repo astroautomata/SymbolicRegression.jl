@@ -3,12 +3,26 @@ module SymbolicRegressionEnzymeExt
 using SymbolicRegression.LossFunctionsModule: eval_loss
 using ADTypes: AutoEnzyme
 using Enzyme:
-    autodiff, Reverse, Const, Duplicated, make_zero, remake_zero!, set_runtime_activity
+    autodiff,
+    Reverse,
+    ReverseMode,
+    Const,
+    Duplicated,
+    make_zero,
+    remake_zero!,
+    set_runtime_activity
 
 import SymbolicRegression.ConstantOptimizationModule:
     Evaluator, GradEvaluator, set_optimizable_parameters!, extract_optimizable_gradient
 
 function GradEvaluator(f::F, backend::AE) where {F<:Evaluator,AE<:AutoEnzyme}
+    if !isnothing(backend.mode) && !(backend.mode isa ReverseMode)
+        throw(
+            ArgumentError(
+                "Unsupported Enzyme mode `$(backend.mode)`: only reverse modes (`ReverseMode`) are supported.",
+            ),
+        )
+    end
     storage_tree = make_zero(f.tree)
     return GradEvaluator(f, nothing, backend, (; storage_tree))
 end
