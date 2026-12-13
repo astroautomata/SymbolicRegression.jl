@@ -1,6 +1,11 @@
 @testitem "Expression constant optimization with Enzyme" begin
     using SymbolicRegression
-    using SymbolicRegression.ConstantOptimizationModule: optimize_constants
+    using SymbolicRegression.ConstantOptimizationModule:
+        Evaluator,
+        EvaluatorContext,
+        GradEvaluator,
+        get_optimizable_parameters,
+        optimize_constants
     using DynamicExpressions: get_scalar_constants
     using StableRNGs: StableRNG
     using Enzyme
@@ -136,5 +141,18 @@
         @test num_evals > 0
 
         @test get_metadata(optimized_member.tree).parameters.p ≈ [0.9]
+    end
+
+    @testset "Unsupported mode validation" begin
+        options = Options(; default_args...)
+        x1 = Expression(Node(Float64; feature=1); options.operators)
+        tree = 2.0 * x1
+        dataset = Dataset(reshape([1.0, 2.0], 1, :), [2.0, 4.0])
+        _, refs = get_optimizable_parameters(tree, options)
+        evaluator = Evaluator(tree, refs, EvaluatorContext(dataset, options, nothing))
+
+        @test_throws ArgumentError GradEvaluator(
+            evaluator, AutoEnzyme(; mode=Enzyme.Forward)
+        )
     end
 end
