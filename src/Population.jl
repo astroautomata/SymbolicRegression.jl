@@ -233,17 +233,26 @@ const CACHED_WEIGHTS =
     end
 end
 
+function _rescore_population!(
+    dataset::Dataset{T,L},
+    pop::Population{T,L},
+    options::AbstractOptions;
+    eval_context=nothing,
+) where {T,L}
+    for i in 1:(pop.n)
+        member = pop.members[i]
+        member.cost, member.loss = eval_cost(dataset, member, options; eval_context)
+    end
+    return nothing
+end
+
 function finalize_costs(
     dataset::Dataset{T,L}, pop::P, options::AbstractOptions
 )::Tuple{P,Float64} where {T,L,P<:Population{T,L}}
     need_recalculate = use_batching(options, dataset)
     num_evals = 0.0
     if need_recalculate
-        for member in 1:(pop.n)
-            cost, loss = eval_cost(dataset, pop.members[member], options)
-            pop.members[member].cost = cost
-            pop.members[member].loss = loss
-        end
+        _rescore_population!(dataset, pop, options)
         num_evals += pop.n
     end
     return (pop, num_evals)

@@ -8,12 +8,13 @@ using ..CoreModule:
     MaybeTrace,
     create_expression,
     batch,
+    dataset_fraction,
     get_batch_size,
     batching_required,
     on_cycle_start!,
     on_cycle_end!
 using ..PopMemberModule: generate_reference
-using ..PopulationModule: Population, finalize_costs
+using ..PopulationModule: Population, _rescore_population!, finalize_costs
 using ..HallOfFameModule: HallOfFame, _update_hall_of_fame_unchecked!
 using ..RegularizedEvolutionModule: reg_evol_cycle
 using ..LossFunctionsModule: create_eval_context, eval_cost
@@ -37,12 +38,18 @@ function s_r_cycle(
     best_examples_seen = HallOfFame(options, dataset)
     num_evals = 0.0
 
-    batched_dataset = if batching_required(options, dataset)
+    uses_batch = batching_required(options, dataset)
+    batched_dataset = if uses_batch
         batch(dataset, get_batch_size(options, dataset.n))
     else
         dataset
     end
     eval_context = create_eval_context(batched_dataset, options, curmaxsize)
+
+    if uses_batch && ncycles > 0
+        _rescore_population!(batched_dataset, pop, options; eval_context)
+        num_evals += pop.n * dataset_fraction(batched_dataset)
+    end
 
     for cycle_idx in 1:ncycles
         _on_cycle_start!(plugin_states, cycle_idx, ncycles, options)
