@@ -2,12 +2,12 @@
     using SymbolicRegression
     using SymbolicRegression: safe_log, safe_pow
     using SymbolicRegression.CoreModule.OperatorsModule:
-        DynamicDiff, ForwardDiff, SafeLogDerivative, SafePowDerivative, SpecialFunctions
+        DD, ForwardDiff, SafeLogDerivative, SafePowDerivative, SpecialFunctions
 
     function log_deriv_op(n::Int)
         op = safe_log
         for _ in 1:n
-            op = DynamicDiff.operator_derivative(op, Val(1), Val(1))
+            op = DD.operator_derivative(op, Val(1), Val(1))
         end
         return op
     end
@@ -15,10 +15,10 @@
     function pow_deriv_op(a::Int, b::Int)
         op = safe_pow
         for _ in 1:a
-            op = DynamicDiff.operator_derivative(op, Val(2), Val(1))
+            op = DD.operator_derivative(op, Val(2), Val(1))
         end
         for _ in 1:b
-            op = DynamicDiff.operator_derivative(op, Val(2), Val(2))
+            op = DD.operator_derivative(op, Val(2), Val(2))
         end
         return op
     end
@@ -173,9 +173,8 @@ end
         for a in 0:4, b in 0:(4 - a)
             (a == 0 && b == 0) && continue
             op = SafePowDerivative{a,b}()
-            for (z, w) in (
-                (CT(1.3 + 0.6im), CT(2.1 - 0.4im)), (CT(-1.1 + 0.5im), CT(1.7 + 0.3im))
-            )
+            for (z, w) in
+                ((CT(1.3 + 0.6im), CT(2.1 - 0.4im)), (CT(-1.1 + 0.5im), CT(1.7 + 0.3im)))
                 got = op(z, w)
                 ref = holomorphic_pow(a, b, ComplexF64(z), ComplexF64(w))
                 @test got isa CT
@@ -185,13 +184,16 @@ end
     end
 
     @test SafePowDerivative{3,0}()(0.0 + 0.0im, 2.0 + 0.0im) === (0.0 + 0.0im)
+    @test isnan(SafePowDerivative{1,0}()(ComplexF64(NaN, 0.0), ComplexF64(2.0, 0.0)))
+    @test isnan(SafePowDerivative{3,0}()(ComplexF64(NaN, 0.0), ComplexF64(2.0, 0.0)))
+    @test isnan(SafePowDerivative{1,0}()(ComplexF64(2.0, 0.0), ComplexF64(NaN, 0.0)))
 end
 
 @testitem "End-to-end DynamicDiff expressions, printing, inference, and allocations" begin
     using SymbolicRegression
     using SymbolicRegression: D, safe_log, safe_pow
     using SymbolicRegression.CoreModule.OperatorsModule:
-        DynamicDiff, ForwardDiff, SafeLogDerivative, SafePowDerivative
+        DD, ForwardDiff, SafeLogDerivative, SafePowDerivative
     using DynamicExpressions: Expression, Node, OperatorEnum, get_operators, string_tree
     using Test
 
@@ -212,7 +214,7 @@ end
         ops = get_operators(dex)
         for op_tuple in ops.ops
             for op in op_tuple
-                @test !(op isa DynamicDiff.OperatorDerivative)
+                @test !(op isa DD.OperatorDerivative)
             end
         end
     end
@@ -231,11 +233,11 @@ end
         @test dyy(X)[j] ≈ h[2, 2]
     end
 
-    op12 = DynamicDiff.operator_derivative(
-        DynamicDiff.operator_derivative(safe_pow, Val(2), Val(1)), Val(2), Val(2)
+    op12 = DD.operator_derivative(
+        DD.operator_derivative(safe_pow, Val(2), Val(1)), Val(2), Val(2)
     )
-    op21 = DynamicDiff.operator_derivative(
-        DynamicDiff.operator_derivative(safe_pow, Val(2), Val(2)), Val(2), Val(1)
+    op21 = DD.operator_derivative(
+        DD.operator_derivative(safe_pow, Val(2), Val(2)), Val(2), Val(1)
     )
     @test op12 === op21 === SafePowDerivative{1,1}()
 
@@ -297,4 +299,54 @@ end
     end
 
     @test isempty(Test.detect_ambiguities(SymbolicRegression.CoreModule.OperatorsModule))
+end
+
+@testitem "DynamicQuantities and generic fallbacks for safe_log and safe_pow derivatives" begin
+    using SymbolicRegression
+    using SymbolicRegression.CoreModule.OperatorsModule:
+        SafeLogDerivative, SafePowDerivative
+    using SymbolicRegression.DimensionalAnalysisModule:
+        DimensionError, Quantity, dimension, ustrip
+
+    qx = Quantity(2.0; length=1)
+    qdimless = Quantity(2.0)
+    qy = Quantity(3.0)
+
+    dlog1 = @inferred SafeLogDerivative{1}()(qx)
+    @test ustrip(dlog1) ≈ 0.5
+    @test dimension(dlog1) == dimension(inv(qx))
+    dlog2 = @inferred SafeLogDerivative{2}()(qx)
+    @test ustrip(dlog2) ≈ -0.25
+    @test dimension(dlog2) == dimension(inv(qx^2))
+    @test ustrip(@inferred SafeLogDerivative{1}()(qdimless)) ≈ 0.5
+    @test dimension(SafeLogDerivative{1}()(qdimless)) == dimension(qdimless)
+
+    dpow10 = @inferred SafePowDerivative{1,0}()(qx, qy)
+    @test ustrip(dpow10) ≈ 12.0
+    @test dimension(dpow10) == dimension(qx^2)
+    dpow20 = @inferred SafePowDerivative{2,0}()(qx, qy)
+    @test ustrip(dpow20) ≈ 12.0
+    @test dimension(dpow20) == dimension(qx)
+    dpow40 = @inferred SafePowDerivative{4,0}()(qx, qy)
+    @test iszero(ustrip(dpow40))
+    @test ustrip(@inferred SafePowDerivative{1,0}()(qx, 3.0)) ≈ 12.0
+    @test dimension(SafePowDerivative{1,0}()(qx, 3.0)) == dimension(qx^2)
+
+    @test ustrip(@inferred SafePowDerivative{0,1}()(qdimless, qy)) ≈ 8.0 * log(2.0)
+    @test ustrip(@inferred SafePowDerivative{1,1}()(qdimless, qy)) ≈
+        4.0 * (1.0 + 3.0 * log(2.0))
+    @test iszero(ustrip(@inferred SafePowDerivative{2,1}()(Quantity(0.0), qy)))
+    @test isnan(ustrip(@inferred SafePowDerivative{2,1}()(Quantity(0.0), Quantity(2.0))))
+    @test isnan(ustrip(@inferred SafePowDerivative{1,0}()(Quantity(NaN; length=1), qy)))
+    @test_throws DimensionError SafePowDerivative{0,1}()(qx, qy)
+    @test_throws DimensionError SafePowDerivative{1,0}()(qx, Quantity(3.0; length=1))
+
+    @test (@inferred SafeLogDerivative{1}()(2)) == 0.5
+    @test (@inferred SafeLogDerivative{2}()(2)) == -0.25
+    @test (@inferred SafeLogDerivative{3}()(2)) == 0.25
+    @test (@inferred SafePowDerivative{1,0}()(2, 3)) == 12
+    @test (@inferred SafePowDerivative{2,0}()(2, 3)) == 12
+    @test (@inferred SafePowDerivative{0,1}()(2, 3)) ≈ 8.0 * log(2.0)
+    @test (@inferred SafePowDerivative{1,1}()(2, 3)) ≈ 4.0 * (1.0 + 3.0 * log(2.0))
+    @test (@inferred SafePowDerivative{2,1}()(2, 3)) ≈ 2.0 * (5.0 + 6.0 * log(2.0))
 end

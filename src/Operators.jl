@@ -5,7 +5,7 @@ using SpecialFunctions: SpecialFunctions
 using DynamicQuantities: UnionAbstractQuantity
 using SpecialFunctions: erf, erfc
 using Base: @deprecate
-using DynamicDiff: DynamicDiff, ForwardDiff
+using DynamicDiff: DynamicDiff as DD, ForwardDiff
 using ..ProgramConstantsModule: DATA_TYPE
 using ...UtilsModule: @ignore
 #TODO - actually add these operators to the module!
@@ -98,45 +98,31 @@ safe_sqrt(x) = sqrt(x)
 struct SafeLogDerivative{N} <: Function end
 struct SafePowDerivative{A,B} <: Function end
 
-@inline _scalar_one(::Type{T}) where {T<:AbstractFloat} = one(T)
-@inline _scalar_one(::Type{<:Dual{<:Any,V}}) where {V} = _scalar_one(V)
-@inline _scalar_one(::Type{Complex{T}}) where {T} = _scalar_one(T)
-@inline _scalar_one(::Type{<:UnionAbstractQuantity{V}}) where {V} = _scalar_one(V)
-@inline function _scalar_one(::Type{T}) where {T}
-    U = float(real(eltype(T)))
-    return U === T ? one(T) : _scalar_one(U)
-end
-
-@inline function _log_deriv_coeff(::Val{N}, one_r::R) where {N,R}
-    c = isodd(N) ? one_r : -one_r
+@inline function _log_deriv_coeff(::Val{N}, x) where {N}
+    c = isodd(N) ? one(x) : -one(x)
     for k in 1:(N - 1)
-        c *= one_r * k
+        c *= k
     end
     return c
 end
 
 @inline function _falling_factorial(y, ::Val{A}) where {A}
-    one_r = _scalar_one(typeof(y))
-    acc = y * one_r
+    acc = y
     for k in 1:(A - 1)
-        acc = acc * (y - one_r * k)
+        acc *= y - k
     end
     return acc
 end
 
-@inline function _pow_poly_step(c::NTuple{M,C}, yk, one_r::R) where {M,C,R}
-    return ntuple(Val(M)) do i
-        @inbounds i < M ? yk * c[i] + (one_r * i) * c[i + 1] : yk * c[i]
-    end
-end
-
 @inline function _pow_poly(y, L, ::Val{A}, ::Val{B}) where {A,B}
     A == 0 && return Base.literal_pow(^, L, Val(B))
-    one_r = _scalar_one(typeof(y))
-    y0 = y * one_r
-    c = ntuple(i -> i == B + 1 ? one(y0) : zero(y0), Val(B + 1))
+    c = ntuple(i -> i == B + 1 ? oneunit(y) : zero(y), Val(B + 1))
     for k in 0:(A - 1)
-        c = _pow_poly_step(c, y0 - one_r * k, one_r)
+        c = let prev = c, yk = y - k
+            ntuple(Val(B + 1)) do i
+                @inbounds i <= B ? yk * prev[i] + i * prev[i + 1] : yk * prev[i]
+            end
+        end
     end
     acc = @inbounds c[B + 1] * one(L)
     for i in B:-1:1
@@ -145,16 +131,22 @@ end
     return acc
 end
 
+@inline function _pow_deriv_unchecked(x, y, ::Val{A}, ::Val{B}) where {A,B}
+    if B == 0
+        return _falling_factorial(y, Val(A)) * x^(y - A)
+    end
+    return (A == 0 ? x^y : x^(y - A)) * _pow_poly(y, log(x), Val(A), Val(B))
+end
+
 function (::SafeLogDerivative{N})(x::T)::T where {N,T<:FloatOrDual}
     return if x > zero(x)
-        _log_deriv_coeff(Val(N), _scalar_one(T)) * inv(Base.literal_pow(^, x, Val(N)))
+        _log_deriv_coeff(Val(N), x) * inv(Base.literal_pow(^, x, Val(N)))
     else
         T(NaN)
     end
 end
 function (::SafeLogDerivative{N})(x) where {N}
-    return _log_deriv_coeff(Val(N), _scalar_one(typeof(x))) *
-           inv(Base.literal_pow(^, x, Val(N)))
+    return _log_deriv_coeff(Val(N), x) * inv(Base.literal_pow(^, x, Val(N)))
 end
 
 function (::SafePowDerivative{A,B})(
@@ -167,72 +159,43 @@ function (::SafePowDerivative{A,B})(
 }
     T = promote_type(T1, T2)
     (isnan(x) || isnan(y)) && return T(NaN)
-    one_r = _scalar_one(T2)
     if B == 0
         p = _falling_factorial(y, Val(A))
         # Short-circuit before safe_pow(0, negative) produces 0 * NaN for integer exponents.
-        iszero(p) && return zero(T)
-        return convert(T, p * safe_pow(x, y - one_r * A))
+        iszero(p) && return T(0)
+        return convert(T, p * safe_pow(x, y - A))
+    elseif x > zero(x)
+        return convert(T, _pow_deriv_unchecked(x, y, Val(A), Val(B)))
+    elseif iszero(x) && y > A
+        return T(0)
     else
-        if x > zero(x)
-            L = log(x)
-            p = _pow_poly(y, L, Val(A), Val(B))
-            return convert(T, (A == 0 ? x^y : x^(y - one_r * A)) * p)
-        elseif iszero(x) && y > one_r * A
-            return zero(T)
-        else
-            return T(NaN)
-        end
+        return T(NaN)
     end
 end
 function (::SafePowDerivative{A,B})(x::Complex, y::Complex) where {A,B}
     T = promote_type(typeof(x), typeof(y))
-    one_r = _scalar_one(typeof(y))
-    if B == 0
+    if B == 0 && !isnan(x) && !isnan(y)
         p = _falling_factorial(y, Val(A))
-        if !isnan(x) && !isnan(y) && iszero(p)
-            return zero(T)
-        end
-        return convert(T, p * x^(y - one_r * A))
-    else
-        L = log(x)
-        p = _pow_poly(y, L, Val(A), Val(B))
-        return convert(T, (A == 0 ? x^y : x^(y - one_r * A)) * p)
+        iszero(p) && return zero(T)
+        return convert(T, p * x^(y - A))
     end
+    return convert(T, _pow_deriv_unchecked(x, y, Val(A), Val(B)))
 end
 function (::SafePowDerivative{A,B})(x, y) where {A,B}
-    one_r = _scalar_one(typeof(y))
-    if B == 0
-        return _falling_factorial(y, Val(A)) * x^(y - one_r * A)
-    else
-        L = log(x)
-        return (A == 0 ? x^y : x^(y - one_r * A)) * _pow_poly(y, L, Val(A), Val(B))
-    end
+    return _pow_deriv_unchecked(x, y, Val(A), Val(B))
 end
 
-function DynamicDiff.operator_derivative(::typeof(safe_log), ::Val{1}, ::Val{1})
-    return SafeLogDerivative{1}()
+DD.operator_derivative(::typeof(safe_log), ::Val{1}, ::Val{1}) = SafeLogDerivative{1}()
+function DD.operator_derivative(::SafeLogDerivative{N}, ::Val{1}, ::Val{1}) where {N}
+    SafeLogDerivative{N + 1}()
 end
-function DynamicDiff.operator_derivative(
-    ::SafeLogDerivative{N}, ::Val{1}, ::Val{1}
-) where {N}
-    return SafeLogDerivative{N + 1}()
+DD.operator_derivative(::typeof(safe_pow), ::Val{2}, ::Val{1}) = SafePowDerivative{1,0}()
+DD.operator_derivative(::typeof(safe_pow), ::Val{2}, ::Val{2}) = SafePowDerivative{0,1}()
+function DD.operator_derivative(::SafePowDerivative{A,B}, ::Val{2}, ::Val{1}) where {A,B}
+    SafePowDerivative{A + 1,B}()
 end
-function DynamicDiff.operator_derivative(::typeof(safe_pow), ::Val{2}, ::Val{1})
-    return SafePowDerivative{1,0}()
-end
-function DynamicDiff.operator_derivative(::typeof(safe_pow), ::Val{2}, ::Val{2})
-    return SafePowDerivative{0,1}()
-end
-function DynamicDiff.operator_derivative(
-    ::SafePowDerivative{A,B}, ::Val{2}, ::Val{1}
-) where {A,B}
-    return SafePowDerivative{A + 1,B}()
-end
-function DynamicDiff.operator_derivative(
-    ::SafePowDerivative{A,B}, ::Val{2}, ::Val{2}
-) where {A,B}
-    return SafePowDerivative{A,B + 1}()
+function DD.operator_derivative(::SafePowDerivative{A,B}, ::Val{2}, ::Val{2}) where {A,B}
+    SafePowDerivative{A,B + 1}()
 end
 
 function neg(x)
