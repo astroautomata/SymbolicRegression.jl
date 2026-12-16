@@ -4,7 +4,7 @@ This Lean 4 project models the Julia code at commit `103f5d4299222fa4af70110f488
 
 The [property registry](registry.tsv) lists 813 properties: 524 proven about the model under their stated assumptions, 89 refuted by counterexamples, and 200 open. The [bug reports](bugs/) and [Julia reproducers](repro/) describe and demonstrate the corresponding behaviour in the Julia package.
 
-The Lean model is maintained separately from the Julia implementation. A Julia source change does not rebuild or recheck the model. Update the matching Lean definitions and proofs when changing modelled behaviour.
+If a pull request changes any `.jl` file under `src/` or `ext/`, CI requires a `.lean` change under `test/lean/SymReg/` in the same diff. Update the corresponding definitions and proofs. The check only compares file paths, so reviewers still need to verify that the model matches the implementation.
 
 ## Build and audit
 
