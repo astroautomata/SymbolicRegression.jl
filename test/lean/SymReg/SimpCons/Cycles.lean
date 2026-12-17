@@ -44,7 +44,7 @@ def hookMap {P S W R : Type} (f : P → S → CycleAction W R)
     throw (.dimensionMismatch "collections must have equal lengths")
   else runHooks f (plugins.zip states)
 
--- Source: src/SingleIteration.jl:80-85
+-- Source: src/SingleIteration.jl:82-87
 /-
 function _on_cycle_start!(plugin_states, cycle_idx, ncycles, options)
     strictmap(options.plugins, plugin_states) do plugin, pstate
@@ -57,7 +57,7 @@ def onCycleStart {P S W R : Type} (hook : P → S → Nat → Int → CycleActio
     (plugins : List P) (states : List S) (cycle : Nat) (ncycles : Int) : CycleAction W Unit :=
   hookMap (fun p s => hook p s cycle ncycles) plugins states
 
--- Source: src/SingleIteration.jl:86-91
+-- Source: src/SingleIteration.jl:88-93
 /-
 function _on_cycle_end!(plugin_states, pop, dataset, best_examples_seen, options)
     strictmap(options.plugins, plugin_states) do plugin, pstate
@@ -76,7 +76,7 @@ structure CycleState (Pop Hof : Type) where
   hallOfFame : Hof
   numEvals : JF
 
--- Source: src/SingleIteration.jl:58-73
+-- Source: src/SingleIteration.jl:60-75
 /-
     for cycle_idx in 1:ncycles
         _on_cycle_start!(plugin_states, cycle_idx, ncycles, options)
@@ -110,7 +110,7 @@ def cycleStep {Plugin S Pop Members Data Hof Context W Start End : Type}
   onCycleEnd endHook plugins states pop dataset state.hallOfFame
   pure ⟨pop, state.hallOfFame, total⟩
 
--- Source: src/SingleIteration.jl:58
+-- Source: src/SingleIteration.jl:60
 def runCycles {M : Type → Type} [Monad M] {State : Type} (step : Nat → State → M State) :
     Nat → Nat → State → M State
   | 0, _, state => pure state
@@ -133,26 +133,28 @@ private def scoreSlot {Pop Data Context W : Type} (scoring : CycleScoring Pop Da
   let (cost, loss) ← scoring.evalCost data context pop i
   scoring.write pop i (batchValue cost) (batchValue loss)
 
--- Source: src/SingleIteration.jl:38-56
+-- Source: src/SingleIteration.jl:38-58
 /-
     best_examples_seen = HallOfFame(options, dataset)
     num_evals = 0.0
 
-    if batching_required(options, dataset)
-        batched_dataset = batch(dataset, get_batch_size(options, dataset.n))
-        eval_context = create_eval_context(batched_dataset, options, curmaxsize)
-        if ncycles > 0
-            for i in 1:(pop.n)
-                member = pop.members[i]
-                cost, loss = eval_cost(batched_dataset, member, options; eval_context)
-                member.cost = isnan(cost) ? L(Inf) : cost
-                member.loss = isnan(loss) ? L(Inf) : loss
-            end
-            num_evals += pop.n * dataset_fraction(batched_dataset)
-        end
+    uses_batch = batching_required(options, dataset)
+    batched_dataset = if uses_batch
+        batch(dataset, get_batch_size(options, dataset.n))
     else
-        batched_dataset = dataset
-        eval_context = create_eval_context(batched_dataset, options, curmaxsize)
+        dataset
+    end
+    eval_context = create_eval_context(batched_dataset, options, curmaxsize)
+
+    if uses_batch && ncycles > 0
+        for i in 1:(pop.n)
+            member = pop.members[i]
+            cost, loss = eval_cost(batched_dataset, member, options; eval_context)
+            # Map NaN batch scores to Inf so they cannot win tournaments or HallOfFame.
+            member.cost = isnan(cost) ? L(Inf) : cost
+            member.loss = isnan(loss) ? L(Inf) : loss
+        end
+        num_evals += pop.n * dataset_fraction(batched_dataset)
     end
 -/
 def initialCycleState {Pop Data Context Hof W : Type}

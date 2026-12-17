@@ -38,21 +38,23 @@ function s_r_cycle(
     best_examples_seen = HallOfFame(options, dataset)
     num_evals = 0.0
 
-    if batching_required(options, dataset)
-        batched_dataset = batch(dataset, get_batch_size(options, dataset.n))
-        eval_context = create_eval_context(batched_dataset, options, curmaxsize)
-        if ncycles > 0
-            for i in 1:(pop.n)
-                member = pop.members[i]
-                cost, loss = eval_cost(batched_dataset, member, options; eval_context)
-                member.cost = isnan(cost) ? L(Inf) : cost
-                member.loss = isnan(loss) ? L(Inf) : loss
-            end
-            num_evals += pop.n * dataset_fraction(batched_dataset)
-        end
+    uses_batch = batching_required(options, dataset)
+    batched_dataset = if uses_batch
+        batch(dataset, get_batch_size(options, dataset.n))
     else
-        batched_dataset = dataset
-        eval_context = create_eval_context(batched_dataset, options, curmaxsize)
+        dataset
+    end
+    eval_context = create_eval_context(batched_dataset, options, curmaxsize)
+
+    if uses_batch && ncycles > 0
+        for i in 1:(pop.n)
+            member = pop.members[i]
+            cost, loss = eval_cost(batched_dataset, member, options; eval_context)
+            # Map NaN batch scores to Inf so they cannot win tournaments or HallOfFame.
+            member.cost = isnan(cost) ? L(Inf) : cost
+            member.loss = isnan(loss) ? L(Inf) : loss
+        end
+        num_evals += pop.n * dataset_fraction(batched_dataset)
     end
 
     for cycle_idx in 1:ncycles
