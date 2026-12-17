@@ -36,7 +36,6 @@ using ..CoreModule:
     DoNothingMutation,
     BUILTIN_MUTATION_TYPES,
     Dataset,
-    SubDataset,
     MaybeTrace,
     max_features,
     dataset_fraction,
@@ -853,18 +852,8 @@ function mutate!(
         )
         num_evals += dataset_fraction(dataset)
 
-        # In batching mode the parent's cached cost comes from a different
-        # batch, so re-evaluate it on the current one to keep the gate exact.
-        gate_parent_cost = parent_member.cost
-        if dataset isa SubDataset
-            gate_parent_cost, _ = eval_cost(
-                dataset, parent_member.tree, options; complexity=parent_complexity
-            )
-            num_evals += dataset_fraction(dataset)
-        end
-
-        improved = if isfinite(gate_parent_cost)
-            after_cost < gate_parent_cost - 1e-10 * max(1.0, abs(gate_parent_cost))
+        improved = if isfinite(parent_member.cost)
+            after_cost < parent_member.cost - 1e-10 * max(1.0, abs(parent_member.cost))
         else
             isfinite(after_cost)
         end

@@ -44,7 +44,7 @@ def hookMap {P S W R : Type} (f : P → S → CycleAction W R)
     throw (.dimensionMismatch "collections must have equal lengths")
   else runHooks f (plugins.zip states)
 
--- Source: src/SingleIteration.jl:69-74
+-- Source: src/SingleIteration.jl:80-85
 /-
 function _on_cycle_start!(plugin_states, cycle_idx, ncycles, options)
     strictmap(options.plugins, plugin_states) do plugin, pstate
@@ -57,7 +57,7 @@ def onCycleStart {P S W R : Type} (hook : P → S → Nat → Int → CycleActio
     (plugins : List P) (states : List S) (cycle : Nat) (ncycles : Int) : CycleAction W Unit :=
   hookMap (fun p s => hook p s cycle ncycles) plugins states
 
--- Source: src/SingleIteration.jl:75-80
+-- Source: src/SingleIteration.jl:86-91
 /-
 function _on_cycle_end!(plugin_states, pop, dataset, best_examples_seen, options)
     strictmap(options.plugins, plugin_states) do plugin, pstate
@@ -76,7 +76,7 @@ structure CycleState (Pop Hof : Type) where
   hallOfFame : Hof
   numEvals : JF
 
--- Source: src/SingleIteration.jl:47-62
+-- Source: src/SingleIteration.jl:58-73
 /-
     for cycle_idx in 1:ncycles
         _on_cycle_start!(plugin_states, cycle_idx, ncycles, options)
@@ -110,7 +110,7 @@ def cycleStep {Plugin S Pop Members Data Hof Context W Start End : Type}
   onCycleEnd endHook plugins states pop dataset state.hallOfFame
   pure ⟨pop, state.hallOfFame, total⟩
 
--- Source: src/SingleIteration.jl:47
+-- Source: src/SingleIteration.jl:58
 def runCycles {M : Type → Type} [Monad M] {State : Type} (step : Nat → State → M State) :
     Nat → Nat → State → M State
   | 0, _, state => pure state
@@ -118,21 +118,58 @@ def runCycles {M : Type → Type} [Monad M] {State : Type} (step : Nat → State
     let state ← step i state
     runCycles step n (i + 1) state
 
--- Source: src/SingleIteration.jl:37-64
+structure CycleScoring (Pop Data Context W : Type) where
+  size : Pop → Nat
+  evalCost : Data → Context → Pop → Nat → CycleAction W (JF × JF)
+  write : Pop → Nat → JF → JF → CycleAction W Unit
+  fraction : Data → JF
+
+private def batchValue : JF → JF
+  | .nan => .posInf
+  | x => x
+
+private def scoreSlot {Pop Data Context W : Type} (scoring : CycleScoring Pop Data Context W)
+    (data : Data) (context : Context) (pop : Pop) (i : Nat) (_ : Unit) : CycleAction W Unit := do
+  let (cost, loss) ← scoring.evalCost data context pop i
+  scoring.write pop i (batchValue cost) (batchValue loss)
+
+-- Source: src/SingleIteration.jl:38-56
 /-
     best_examples_seen = HallOfFame(options, dataset)
     num_evals = 0.0
 
-    batched_dataset = if batching_required(options, dataset)
-        batch(dataset, get_batch_size(options, dataset.n))
+    if batching_required(options, dataset)
+        batched_dataset = batch(dataset, get_batch_size(options, dataset.n))
+        eval_context = create_eval_context(batched_dataset, options, curmaxsize)
+        if ncycles > 0
+            for i in 1:(pop.n)
+                member = pop.members[i]
+                cost, loss = eval_cost(batched_dataset, member, options; eval_context)
+                member.cost = isnan(cost) ? L(Inf) : cost
+                member.loss = isnan(loss) ? L(Inf) : loss
+            end
+            num_evals += pop.n * dataset_fraction(batched_dataset)
+        end
     else
-        dataset
+        batched_dataset = dataset
+        eval_context = create_eval_context(batched_dataset, options, curmaxsize)
     end
-    eval_context = create_eval_context(batched_dataset, options, curmaxsize)
 -/
+def initialCycleState {Pop Data Context Hof W : Type}
+    (scoring : CycleScoring Pop Data Context W) (required : Bool) (ncycles : Int)
+    (data : Data) (context : Context) (pop : Pop) (hof : Hof) :
+    CycleAction W (CycleState Pop Hof) := do
+  if required && ncycles > 0 then
+    runCycles (scoreSlot scoring data context pop) (scoring.size pop) 1 ()
+    let count := Loss.LossPrecision.round .float64
+      (Loss.floatCount .float64 (scoring.size pop) * scoring.fraction data)
+    pure ⟨pop, hof, count⟩
+  else pure ⟨pop, hof, .fin 0⟩
+
 def srCycle {Plugin S Pop Members Data Hof Context W Start End : Type}
     (makeHof : Data → CycleAction W Hof) (batchingRequired : Bool)
     (batch : Data → CycleAction W Data) (makeContext : Data → CycleAction W Context)
+    (scoring : CycleScoring Pop Data Context W)
     (startHook : Plugin → S → Nat → Int → CycleAction W Start)
     (endHook : Plugin → S → Pop → Data → Hof → CycleAction W End)
     (evolve : Data → Context → Pop → Hof → List S → CycleAction W (Pop × JF))
@@ -143,8 +180,9 @@ def srCycle {Plugin S Pop Members Data Hof Context W Start End : Type}
   let hof ← makeHof dataset
   let dataset ← if batchingRequired then batch dataset else pure dataset
   let context ← makeContext dataset
+  let initial ← initialCycleState scoring batchingRequired ncycles dataset context population hof
   runCycles (cycleStep startHook endHook evolve members updateHof plugins pluginStates dataset context · ncycles)
-    ncycles.toNat 1 ⟨population, hof, .fin 0⟩
+    ncycles.toNat 1 initial
 
 def pluginLengthError : Prop :=
   ∀ (P S W R : Type) (hook : P → S → CycleAction W R) plugins states w,
@@ -222,7 +260,8 @@ private theorem cycleRecurrenceLaw_holds : cycleRecurrenceLaw := by
 
 private def cycleStartSequence : Prop := ∀ n : Int,
   let actual := srCycle (fun (_ : Unit) => pure ()) false (fun _ => pure ())
-    (fun _ => pure ()) (fun _ (_ : Unit) index total => do
+    (fun _ => pure ()) ⟨fun _ => 0, fun _ _ _ _ => pure (.fin 0, .fin 0),
+      fun _ _ _ _ => pure (), fun _ => .fin 1⟩ (fun _ (_ : Unit) index total => do
       modify fun seen : List (Nat × Int) => seen ++ [(index, total)])
     (fun _ _ _ _ _ => pure ()) (fun _ _ _ _ _ => pure ((), .fin 0))
     id (fun _ _ => pure ()) [()] () () [()] n
@@ -264,13 +303,14 @@ def emptyCycleRange : Prop :=
   ∀ (Plugin S Pop Members Data Hof Context W Start End : Type)
     (makeHof : Data → CycleAction W Hof) batchingRequired
     (batch : Data → CycleAction W Data) (makeContext : Data → CycleAction W Context)
+    (scoring : CycleScoring Pop Data Context W)
     (startHook : Plugin → S → Nat → Int → CycleAction W Start)
     (endHook : Plugin → S → Pop → Data → Hof → CycleAction W End)
     (evolve : Data → Context → Pop → Hof → List S → CycleAction W (Pop × JF))
     (members : Pop → Members) updateHof plugins (dataset : Data) (population : Pop)
     pluginStates (ncycles : Int) w,
     ncycles ≤ 0 →
-    (srCycle makeHof batchingRequired batch makeContext startHook endHook evolve members updateHof
+    (srCycle makeHof batchingRequired batch makeContext scoring startHook endHook evolve members updateHof
       plugins dataset population pluginStates ncycles).run w =
     match (makeHof dataset).run w with
     | (.error e, w') => (.error e, w')
@@ -284,14 +324,61 @@ def emptyCycleRange : Prop :=
 
 theorem emptyCycleRange_holds : emptyCycleRange := by
   intro Plugin S Pop Members Data Hof Context W Start End makeHof required batch makeContext
-    startHook endHook evolve members updateHof plugins dataset pop states ncycles w hn
+    scoring startHook endHook evolve members updateHof plugins dataset pop states ncycles w hn
   have hz : ncycles.toNat = 0 := by omega
   cases required <;>
-    simp only [srCycle, hz, runCycles, Bool.false_eq_true, ite_false, ite_true,
+    simp only [srCycle, initialCycleState, show ¬ncycles > 0 by omega, decide_false,
+      Bool.and_false, hz, runCycles, Bool.false_eq_true, ite_false, ite_true,
       cycleBind_run, cyclePure_run]
   all_goals split <;> (try simp_all) <;> (try rfl)
   all_goals split <;> (try simp_all) <;> (try rfl)
   all_goals split <;> simp_all
+
+private abbrev ScoreLog := List (Nat × JF × JF)
+
+private def recordScores (score : Nat → Nat → Nat → JF × JF) (fraction : Nat → JF) :
+    CycleScoring Nat Nat Nat ScoreLog where
+  size := id
+  evalCost := fun data context _ i => pure (score data context i)
+  write := fun _ i c l => modify fun log => log ++ [(i, c, l)]
+  fraction := fraction
+
+def cycleBatchRescore : Prop :=
+  ∀ (score : Nat → Nat → Nat → JF × JF) (fraction : Nat → JF)
+    (data context size hof : Nat) (ncycles : Int) (log : ScoreLog),
+    ncycles > 0 →
+    let initial := fun required =>
+      (initialCycleState (recordScores score fraction) required ncycles data context size hof).run log
+    let expected := (List.range' 1 size).map fun i =>
+      let (c, l) := score data context i
+      (i, if c = .nan then .posInf else c, if l = .nan then .posInf else l)
+    initial true = (.ok ⟨size, hof, Loss.LossPrecision.round .float64
+      (Loss.floatCount .float64 size * fraction data)⟩, log ++ expected) ∧
+    initial false = (.ok ⟨size, hof, .fin 0⟩, log)
+
+theorem cycleBatchRescore_holds : cycleBatchRescore := by
+  intro score fraction data context size hof ncycles log hn
+  have value (x : JF) : batchValue x = if x = .nan then .posInf else x := by
+    cases x <;> rfl
+  let step := scoreSlot (recordScores score fraction) data context size
+  have writes (n i : Nat) (seen : ScoreLog) :
+      (runCycles step n i ()).run seen = (.ok (), seen ++ (List.range' i n).map fun j =>
+        let (c, l) := score data context j
+        (j, batchValue c, batchValue l)) := by
+    induction n generalizing i seen with
+    | zero => simp [runCycles, cyclePure_run]
+    | succ n ih =>
+      have one : (step i ()).run seen = (.ok (), seen ++ [(i,
+          batchValue (score data context i).1, batchValue (score data context i).2)]) := rfl
+      simp only [runCycles, cycleBind_run, one, ih, List.range'_succ, List.map_cons, List.append_assoc]
+      rfl
+  simp only [initialCycleState, hn, decide_true, Bool.and_true, Bool.false_eq_true,
+    ite_true, ite_false, cyclePure_run]
+  refine ⟨?_, trivial⟩
+  unfold step at writes
+  simp only [cycleBind_run, cyclePure_run, show (recordScores score fraction).size size = size by rfl,
+    writes size 1 log, value]
+  rfl
 
 /-- An evolution exception retains the world left by evolution and stops the
 cycle loop before any hall-of-fame update or end hook. -/
