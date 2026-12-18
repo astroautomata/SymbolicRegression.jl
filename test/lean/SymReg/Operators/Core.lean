@@ -306,7 +306,7 @@ def derivSteps (arity : Nat) : List Nat → DerivOp → Option DerivOp
     | none => none
 
 -- Source: src/Operators.jl:103-106
--- _signed_factorial(prototype, ::Val{K}): init = iseven(K) ? one(prototype) : -one(prototype); prod(1:K; init)
+-- _signed_factorial(prototype, ::Val{K}): sign = iseven(K) ? one(prototype) : -one(prototype); prod(1:K; init=sign)
 -- Called as _signed_factorial(x, Val(N - 1)) in SafeLogDerivative{N}.
 def logDerivCoeffLoop (c : Rat) : Nat → Rat
   | 0 => c
@@ -316,7 +316,7 @@ def logDerivCoeff (n : Nat) : Rat :=
   let c : Rat := if n % 2 == 1 then 1 else -1
   logDerivCoeffLoop c (n - 1)
 
--- Source: src/Operators.jl:108-111
+-- Source: src/Operators.jl:108-110
 -- _falling_factorial(y, ::Val{A}): prod(ntuple(k -> y - (k - 1), Val(A)))
 def fallingFactorialLoop (y acc : Rat) : Nat → Rat
   | 0 => acc
@@ -325,7 +325,7 @@ def fallingFactorialLoop (y acc : Rat) : Nat → Rat
 def fallingFactorial (a : Nat) (y : Rat) : Rat :=
   fallingFactorialLoop y y (a - 1)
 
--- Source: src/Operators.jl:113-115
+-- Source: src/Operators.jl:112-114
 -- `_pow_poly_step(c::NTuple{M}, yk)` with 1-based index `i`.
 def powPolyStepAux (yk : Rat) (i : Nat) : List Rat → List Rat
   | [] => []
@@ -336,11 +336,11 @@ def powPolyStepAux (yk : Rat) (i : Nat) : List Rat → List Rat
 def powPolyStep (yk : Rat) (c : List Rat) : List Rat :=
   powPolyStepAux yk 1 c
 
-/-- Initial vector in `_pow_poly_coeffs`, `src/Operators.jl:118`. -/
+/-- Initial vector in `_pow_poly_coeffs`, `src/Operators.jl:117`. -/
 def powPolyInit (b : Nat) : List Rat :=
   List.replicate b 0 ++ [1]
 
-/-- `_pow_poly_coeffs(y, ::Val{A}, ::Val{B})`, `src/Operators.jl:117-123`. -/
+/-- `_pow_poly_coeffs(y, ::Val{A}, ::Val{B})`, `src/Operators.jl:116-122`. -/
 def powPolyCoeffs (a b : Nat) (y : Rat) : List Rat :=
   match a with
   | 0 => powPolyInit b
@@ -395,7 +395,7 @@ def isNaN : JF → Bool
   | .nan => true
   | _ => false
 
-/-- `_falling_factorial(y, ::Val{A})`, `src/Operators.jl:108-111`, on exact-finite `JF` scalars. -/
+/-- `_falling_factorial(y, ::Val{A})`, `src/Operators.jl:108-110`, on exact-finite `JF` scalars. -/
 def fallingFactorialJFLoop (y acc : JF) : Nat → JF
   | 0 => acc
   | k + 1 => fallingFactorialJFLoop y acc k * (y - .fin ((k + 1 : Nat) : Rat))
@@ -417,9 +417,10 @@ def powDerivUncheckedJF (powCb : JF → JF → Jl JF) (logCb : JF → Jl JF)
     let poly ← polyEval a b y lx
     pure (base * poly)
 
--- Source: src/Operators.jl:125-130
+-- Source: src/Operators.jl:124-130
 -- function (::SafeLogDerivative{N})(x::T)::T where {N,T<:FloatOrDual}
---     return x > zero(x) ? _signed_factorial(x, Val(N - 1)) / x^N : T(NaN)
+--     !(x > zero(x)) && return T(NaN)
+--     return _signed_factorial(x, Val(N - 1)) / x^N
 -- end
 -- function (::SafeLogDerivative{N})(x) where {N}
 --     return _signed_factorial(x, Val(N - 1)) / x^N

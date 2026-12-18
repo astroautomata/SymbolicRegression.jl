@@ -101,13 +101,12 @@ struct SafeLogDerivative{N} <: Function end
 struct SafePowDerivative{A,B} <: Function end
 
 function _signed_factorial(prototype, ::Val{K}) where {K}
-    init = iseven(K) ? one(prototype) : -one(prototype)
-    return prod(1:K; init)
+    sign = iseven(K) ? one(prototype) : -one(prototype)
+    return prod(1:K; init=sign)
 end
 
 function _falling_factorial(y, ::Val{A}) where {A}
-    factors = ntuple(k -> y - (k - 1), Val(A))
-    return prod(factors)
+    return prod(ntuple(k -> y - (k - 1), Val(A)))
 end
 
 function _pow_poly_step(c::NTuple{M}, yk) where {M}
@@ -123,7 +122,8 @@ function _pow_poly_coeffs(y, ::Val{A}, ::Val{B}) where {A,B}
 end
 
 function (::SafeLogDerivative{N})(x::T)::T where {N,T<:FloatOrDual}
-    return x > zero(x) ? _signed_factorial(x, Val(N - 1)) / x^N : T(NaN)
+    !(x > zero(x)) && return T(NaN)
+    return _signed_factorial(x, Val(N - 1)) / x^N
 end
 function (::SafeLogDerivative{N})(x) where {N}
     return _signed_factorial(x, Val(N - 1)) / x^N
