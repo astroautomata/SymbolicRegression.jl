@@ -272,7 +272,7 @@ def operatorAlias (op arity : Nat) : Option Nat :=
   | _ => none
 
 
-/-- Derivative operator AST, `src/Operators.jl:100-101,156-163`. -/
+/-- Derivative operator AST, `src/Operators.jl:100-101,157-164`. -/
 inductive DerivOp where
   | safeLog
   | safePow
@@ -280,7 +280,7 @@ inductive DerivOp where
   | safePowDeriv (a b : Nat)
   deriving DecidableEq, Repr
 
--- Source: src/Operators.jl:156-163
+-- Source: src/Operators.jl:157-164
 -- DD.operator_derivative(::typeof(safe_log), ::Val{1}, ::Val{1}) = SafeLogDerivative{1}()
 -- DD.operator_derivative(::SafeLogDerivative{N}, ::Val{1}, ::Val{1}) = SafeLogDerivative{N + 1}()
 -- DD.operator_derivative(::typeof(safe_pow), ::Val{2}, ::Val{1}) = SafePowDerivative{1,0}()
@@ -403,7 +403,7 @@ def fallingFactorialJFLoop (y acc : JF) : Nat → JF
 def fallingFactorialJF (a : Nat) (y : JF) : JF :=
   fallingFactorialJFLoop y y (a - 1)
 
--- Source: src/Operators.jl:140-141,148-154
+-- Source: src/Operators.jl:140-141,148-155
 -- if B == 0; return _falling_factorial(y, Val(A)) * x^(y - A); end
 -- coeffs = _pow_poly_coeffs(y, Val(A), Val(B)); return x^(y - A) * evalpoly(log(x), coeffs)
 def powDerivUncheckedJF (powCb : JF → JF → Jl JF) (logCb : JF → Jl JF)
@@ -469,7 +469,7 @@ def repeatStr (s : String) : Nat → String
   | n + 1 => s ++ repeatStr s n
 
 /-- `DE.get_op_name` for `safe_log`, `safe_pow`, and their derivatives,
-`src/Operators.jl:196-197,206-207`. -/
+`src/Operators.jl:197-198,207-208`. -/
 def derivPrintedName : DerivOp → String
   | .safeLog => "log"
   | .safePow => "^"

@@ -500,7 +500,7 @@ def aliasArity : Prop := ∀ (op : Unary),
 theorem aliasArity_holds : aliasArity := by intro op; cases op <;> decide
 
 
-/-! ## Safe operator derivatives (`src/Operators.jl:98-163,206-207`) -/
+/-! ## Safe operator derivatives (`src/Operators.jl:98-164,207-208`) -/
 
 private theorem derivSteps_safeLogDeriv (n : Nat) (steps : List Nat)
     (hall : ∀ i ∈ steps, i = 1) :
@@ -1300,7 +1300,7 @@ private theorem count_char_replicate_pair (c₁ c₂ target : Char) (n : Nat) :
       List.count_cons, ih, Nat.succ_mul]
     omega
 
-/-- Printing laws (`src/Operators.jl:196-197,206-207`): `SafeLogDerivative{N}` prints `N` copies
+/-- Printing laws (`src/Operators.jl:197-198,207-208`): `SafeLogDerivative{N}` prints `N` copies
 of `∂` followed by `log`; `SafePowDerivative{A,B}` prints `A` copies of `∂₁` followed by `B`
 copies of `∂₂` followed by `[^]`; and `derivPrintedName` is injective on all reachable operators. -/
 def derivPrinting : Prop :=

@@ -148,9 +148,10 @@ end
 function (::SafePowDerivative{A,B})(x, y) where {A,B}
     if B == 0
         return _falling_factorial(y, Val(A)) * x^(y - A)
+    else
+        coeffs = _pow_poly_coeffs(y, Val(A), Val(B))
+        return x^(y - A) * evalpoly(log(x), coeffs)
     end
-    coeffs = _pow_poly_coeffs(y, Val(A), Val(B))
-    return x^(y - A) * evalpoly(log(x), coeffs)
 end
 
 #! format: off
