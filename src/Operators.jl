@@ -98,55 +98,25 @@ safe_sqrt(x) = sqrt(x)
 struct SafeLogDerivative{N} <: Function end
 struct SafePowDerivative{A,B} <: Function end
 
-@inline function _log_deriv_coeff(::Val{N}, x) where {N}
-    c = isodd(N) ? one(x) : -one(x)
-    for k in 1:(N - 1)
-        c *= k
-    end
-    return c
+function _pow_poly_coeffs(y, ::Val{0}, ::Val{B}) where {B}
+    return ntuple(i -> i == B + 1 ? oneunit(y) : zero(y), Val(B + 1))
 end
-
-@inline function _falling_factorial(y, ::Val{A}) where {A}
-    acc = y
-    for k in 1:(A - 1)
-        acc *= y - k
-    end
-    return acc
-end
-
-@inline function _pow_poly(y, L, ::Val{A}, ::Val{B}) where {A,B}
-    A == 0 && return Base.literal_pow(^, L, Val(B))
-    c = ntuple(i -> i == B + 1 ? oneunit(y) : zero(y), Val(B + 1))
-    for k in 0:(A - 1)
-        c = let prev = c, yk = y - k
-            ntuple(Val(B + 1)) do i
-                @inbounds i <= B ? yk * prev[i] + i * prev[i + 1] : yk * prev[i]
-            end
-        end
-    end
-    acc = @inbounds c[B + 1] * one(L)
-    for i in B:-1:1
-        acc = @inbounds muladd(acc, L, c[i])
-    end
-    return acc
-end
-
-@inline function _pow_deriv_unchecked(x, y, ::Val{A}, ::Val{B}) where {A,B}
-    if B == 0
-        return _falling_factorial(y, Val(A)) * x^(y - A)
-    end
-    return (A == 0 ? x^y : x^(y - A)) * _pow_poly(y, log(x), Val(A), Val(B))
+function _pow_poly_coeffs(y, ::Val{A}, ::Val{B}) where {A,B}
+    c = _pow_poly_coeffs(y, Val(A - 1), Val(B))
+    yk = y - (A - 1)
+    return ntuple(i -> i <= B ? yk * c[i] + i * c[i + 1] : yk * c[i], Val(B + 1))
 end
 
 function (::SafeLogDerivative{N})(x::T)::T where {N,T<:FloatOrDual}
     return if x > zero(x)
-        _log_deriv_coeff(Val(N), x) * inv(Base.literal_pow(^, x, Val(N)))
+        prod(1:(N - 1); init=isodd(N) ? one(x) : -one(x)) / Base.literal_pow(^, x, Val(N))
     else
         T(NaN)
     end
 end
 function (::SafeLogDerivative{N})(x) where {N}
-    return _log_deriv_coeff(Val(N), x) * inv(Base.literal_pow(^, x, Val(N)))
+    return prod(1:(N - 1); init=isodd(N) ? one(x) : -one(x)) /
+           Base.literal_pow(^, x, Val(N))
 end
 
 function (::SafePowDerivative{A,B})(
@@ -160,42 +130,35 @@ function (::SafePowDerivative{A,B})(
     T = promote_type(T1, T2)
     (isnan(x) || isnan(y)) && return T(NaN)
     if B == 0
-        p = _falling_factorial(y, Val(A))
-        # Short-circuit before safe_pow(0, negative) produces 0 * NaN for integer exponents.
+        p = prod(ntuple(k -> y - (k - 1), Val(A)))
         iszero(p) && return T(0)
         return convert(T, p * safe_pow(x, y - A))
     elseif x > zero(x)
-        return convert(T, _pow_deriv_unchecked(x, y, Val(A), Val(B)))
+        return convert(T, x^(y - A) * evalpoly(log(x), _pow_poly_coeffs(y, Val(A), Val(B))))
     elseif iszero(x) && y > A
         return T(0)
     else
         return T(NaN)
     end
 end
-function (::SafePowDerivative{A,B})(x::Complex, y::Complex) where {A,B}
-    T = promote_type(typeof(x), typeof(y))
-    if B == 0 && !isnan(x) && !isnan(y)
-        p = _falling_factorial(y, Val(A))
-        iszero(p) && return zero(T)
-        return convert(T, p * x^(y - A))
-    end
-    return convert(T, _pow_deriv_unchecked(x, y, Val(A), Val(B)))
-end
 function (::SafePowDerivative{A,B})(x, y) where {A,B}
-    return _pow_deriv_unchecked(x, y, Val(A), Val(B))
+    if B == 0
+        return prod(ntuple(k -> y - (k - 1), Val(A))) * x^(y - A)
+    end
+    return x^(y - A) * evalpoly(log(x), _pow_poly_coeffs(y, Val(A), Val(B)))
 end
 
 DD.operator_derivative(::typeof(safe_log), ::Val{1}, ::Val{1}) = SafeLogDerivative{1}()
 function DD.operator_derivative(::SafeLogDerivative{N}, ::Val{1}, ::Val{1}) where {N}
-    SafeLogDerivative{N + 1}()
+    return SafeLogDerivative{N + 1}()
 end
 DD.operator_derivative(::typeof(safe_pow), ::Val{2}, ::Val{1}) = SafePowDerivative{1,0}()
 DD.operator_derivative(::typeof(safe_pow), ::Val{2}, ::Val{2}) = SafePowDerivative{0,1}()
 function DD.operator_derivative(::SafePowDerivative{A,B}, ::Val{2}, ::Val{1}) where {A,B}
-    SafePowDerivative{A + 1,B}()
+    return SafePowDerivative{A + 1,B}()
 end
 function DD.operator_derivative(::SafePowDerivative{A,B}, ::Val{2}, ::Val{2}) where {A,B}
-    SafePowDerivative{A,B + 1}()
+    return SafePowDerivative{A,B + 1}()
 end
 
 function neg(x)

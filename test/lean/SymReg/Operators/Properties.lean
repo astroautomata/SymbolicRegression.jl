@@ -500,7 +500,7 @@ def aliasArity : Prop := ∀ (op : Unary),
 theorem aliasArity_holds : aliasArity := by intro op; cases op <;> decide
 
 
-/-! ## Safe operator derivatives (`src/Operators.jl:98-198,240-243`) -/
+/-! ## Safe operator derivatives (`src/Operators.jl:98-162,204-207`) -/
 
 private theorem derivSteps_safeLogDeriv (n : Nat) (steps : List Nat)
     (hall : ∀ i ∈ steps, i = 1) :
@@ -812,7 +812,7 @@ private theorem fallingFactorialLoop_root (m k : Nat) (h : m ≤ k) :
       simp only [fallingFactorialLoop]
       rw [Rat.sub_self, Rat.mul_zero]
 
-/-- `_falling_factorial(m, Val(A)) = 0` for every natural `m < A`, and for `A ≥ 1`
+/-- `prod(ntuple(k -> y - (k - 1), Val(A))) = 0` for every natural `m < A`, and for `A ≥ 1`
 `powPolyCoeffs A 0 y = [fallingFactorial A y]`. -/
 def fallingFactorialRootsAndPowPolyBase : Prop :=
   (∀ a m : Nat, m < a → fallingFactorial a (m : Rat) = 0) ∧
@@ -1070,13 +1070,14 @@ private theorem powPolyCoeffs_succ_b (a b : Nat) (y : Rat) :
         simp [powPolyStepAux, Rat.mul_zero, Rat.zero_mul, Rat.add_zero]
     rw [hhead]
 
-/-- Exact algebraic laws of `_pow_poly`:
-1. Base case `A = 0` gives `L^B`, matching the fast path so `powPoly` agrees with Horner evaluation for all `A, B`.
-2. Exact `∂₁` (`x`-derivative) differential recurrence:
+/-- Exact algebraic laws of `_pow_poly_coeffs` evaluated with `evalpoly`:
+1. Base case `A = 0` gives `L^B`.
+2. `powPoly` equals `evalPoly (powPolyCoeffs a b y) L`.
+3. Exact `∂₁` (`x`-derivative) differential recurrence:
    `P_{A+1,B}(y, L) = (y - A) * P_{A,B}(y, L) + ∂_L P_{A,B}(y, L)`.
-3. Exact `∂₂` (`y`-derivative) differential recurrence:
+4. Exact `∂₂` (`y`-derivative) differential recurrence:
    `P_{A,B+1}(y, L) = L * P_{A,B}(y, L) + ∂_y P_{A,B}(y, L)`.
-4. Length is `B + 1` and leading coefficient is `fallingFactorial A y` for `A ≥ 1`. -/
+5. Length is `B + 1` and the `L^B` coefficient is `fallingFactorial A y` for `A ≥ 1`. -/
 def powPolyDiffRecurrence : Prop := ∀ (a b : Nat) (y L : Rat),
   evalPoly (powPolyCoeffs 0 b y) L = L ^ b ∧
   powPoly a b y L = evalPoly (powPolyCoeffs a b y) L ∧
@@ -1090,11 +1091,8 @@ def powPolyDiffRecurrence : Prop := ∀ (a b : Nat) (y L : Rat),
 
 theorem powPolyDiffRecurrence_holds : powPolyDiffRecurrence := by
   intro a b y L
-  refine ⟨evalPoly_powPolyInit b L, ?_, ?_, ?_,
+  refine ⟨evalPoly_powPolyInit b L, rfl, ?_, ?_,
     powPolyCoeffs_length a b y, powPolyCoeffs_leading a b y⟩
-  · cases a with
-    | zero => simp [powPoly, powPolyCoeffs, evalPoly_powPolyInit]
-    | succ k => simp [powPoly]
   · simp only [powPolyCoeffs, powPolyStep]
     rw [evalPoly_powPolyStepAux]
     cases hc : powPolyCoeffs a b y with
@@ -1249,9 +1247,11 @@ theorem safePowDerivZeroBase_holds : safePowDerivZeroBase := by
 
 example : 1 ≤ (1 : Nat) ∧ SymReg.MutateGen.isZero (.fin 0) = true := by decide
 
-/-- Zero-polynomial short-circuit: for `B = 0`, any non-NaN `x` (including `x = 0`), and any
-natural exponent `y = m < A`, `SafePowDerivative{A,0}` short-circuits to `.ok (.fin 0)` before
-invoking `safe_pow(x, y - A)`, preventing `0 * NaN`. -/
+/-- Zero-polynomial short-circuit (exact-finite `JF` arithmetic): for `B = 0`, any non-NaN `x`
+(including `x = 0`), and any natural exponent `y = m < A`, the guarded `SafePowDerivative{A,0}`
+specialization short-circuits to `.ok (.fin 0)` before invoking `safe_pow(x, y - A)`, preventing
+`0 * NaN`. Under IEEE-754 binary64, this requires the prefix products not to overflow before the
+zero factor (e.g., `m = 171, A = 172` overflows `171!`). -/
 def safePowDerivZeroPolyShortCircuit : Prop :=
   ∀ (safePowCb powCb : JF → JF → Jl JF) (logCb : JF → Jl JF)
     (polyEval : Nat → Nat → JF → JF → Jl JF) (a m : Nat) (x : JF),
@@ -1300,7 +1300,7 @@ private theorem count_char_replicate_pair (c₁ c₂ target : Char) (n : Nat) :
       List.count_cons, ih, Nat.succ_mul]
     omega
 
-/-- Printing laws (`src/Operators.jl:230-231,240-243`): `SafeLogDerivative{N}` prints `N` copies
+/-- Printing laws (`src/Operators.jl:194-195,204-207`): `SafeLogDerivative{N}` prints `N` copies
 of `∂` followed by `log`; `SafePowDerivative{A,B}` prints `A` copies of `∂₁` followed by `B`
 copies of `∂₂` followed by `[^]`; and `derivPrintedName` is injective on all reachable operators. -/
 def derivPrinting : Prop :=

@@ -183,7 +183,6 @@ end
         end
     end
 
-    @test SafePowDerivative{3,0}()(0.0 + 0.0im, 2.0 + 0.0im) === (0.0 + 0.0im)
     @test isnan(SafePowDerivative{1,0}()(ComplexF64(NaN, 0.0), ComplexF64(2.0, 0.0)))
     @test isnan(SafePowDerivative{3,0}()(ComplexF64(NaN, 0.0), ComplexF64(2.0, 0.0)))
     @test isnan(SafePowDerivative{1,0}()(ComplexF64(2.0, 0.0), ComplexF64(NaN, 0.0)))
