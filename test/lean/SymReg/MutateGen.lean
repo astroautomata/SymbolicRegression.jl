@@ -232,10 +232,10 @@ def entries : List Entry := [
     notes := "The model now includes the interpolation. Need an independent observation of Julia method resolution and displayed concrete type." },
   { id := "mutgen-bs-success", juliaFile := "src/Mutate.jl"
     juliaFns := ["mutate!"]
-    statement := "A BacksolveMutation result that returns immediately carries a newly made child whose tree passed check_constraints with its own complexity, whose cost and loss are eval_cost of that tree and whose cost passed the improvement gate against the parent's cost (re-evaluated on the batch for a SubDataset)."
+    statement := "A BacksolveMutation result that returns immediately carries a newly made child whose tree passed check_constraints with its own complexity, whose cost and loss are eval_cost of that tree and whose cost passed the improvement gate against the parent's cached cost."
     preconditions := "Arbitrary node sampler, inversion, fit, splice, constraints and evaluator."
     status := .todo, prop := ``backsolve_success, thm := none
-    notes := "Need non-root sampling, masked fit, actual same-batch parent evaluation, and fresh child identity under the installed allocator." },
+    notes := "Need non-root sampling, masked fit and fresh child identity under the installed allocator." },
   { id := "mutgen-bs-restore", juliaFile := "src/Mutate.jl"
     juliaFns := ["mutate!"]
     statement := "When set_child! back to the original node restores the tree, every BacksolveMutation result that does not return immediately reports success = false and hands back the scratch copy unchanged: all rejected candidate splices are reverted."
