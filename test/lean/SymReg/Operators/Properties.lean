@@ -500,7 +500,7 @@ def aliasArity : Prop := ∀ (op : Unary),
 theorem aliasArity_holds : aliasArity := by intro op; cases op <;> decide
 
 
-/-! ## Safe operator derivatives (`src/Operators.jl:98-162,204-207`) -/
+/-! ## Safe operator derivatives (`src/Operators.jl:98-163,206-207`) -/
 
 private theorem derivSteps_safeLogDeriv (n : Nat) (steps : List Nat)
     (hall : ∀ i ∈ steps, i = 1) :
@@ -812,7 +812,7 @@ private theorem fallingFactorialLoop_root (m k : Nat) (h : m ≤ k) :
       simp only [fallingFactorialLoop]
       rw [Rat.sub_self, Rat.mul_zero]
 
-/-- `prod(ntuple(k -> y - (k - 1), Val(A))) = 0` for every natural `m < A`, and for `A ≥ 1`
+/-- `_falling_factorial(m, Val(A)) = 0` for every natural `m < A`, and for `A ≥ 1`
 `powPolyCoeffs A 0 y = [fallingFactorial A y]`. -/
 def fallingFactorialRootsAndPowPolyBase : Prop :=
   (∀ a m : Nat, m < a → fallingFactorial a (m : Rat) = 0) ∧
@@ -1300,7 +1300,7 @@ private theorem count_char_replicate_pair (c₁ c₂ target : Char) (n : Nat) :
       List.count_cons, ih, Nat.succ_mul]
     omega
 
-/-- Printing laws (`src/Operators.jl:194-195,204-207`): `SafeLogDerivative{N}` prints `N` copies
+/-- Printing laws (`src/Operators.jl:196-197,206-207`): `SafeLogDerivative{N}` prints `N` copies
 of `∂` followed by `log`; `SafePowDerivative{A,B}` prints `A` copies of `∂₁` followed by `B`
 copies of `∂₂` followed by `[^]`; and `derivPrintedName` is injective on all reachable operators. -/
 def derivPrinting : Prop :=

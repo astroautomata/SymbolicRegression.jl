@@ -95,46 +95,50 @@ safe_atanh(x) = atanh(x)
 safe_acosh(x) = acosh(x)
 safe_sqrt(x) = sqrt(x)
 
+const SafePowArg = Union{FloatOrDual,UnionAbstractQuantity}
+
 struct SafeLogDerivative{N} <: Function end
 struct SafePowDerivative{A,B} <: Function end
 
-function _pow_poly_coeffs(y, ::Val{0}, ::Val{B}) where {B}
-    return ntuple(i -> i == B + 1 ? oneunit(y) : zero(y), Val(B + 1))
+function _signed_factorial(prototype, ::Val{K}) where {K}
+    init = iseven(K) ? one(prototype) : -one(prototype)
+    return prod(1:K; init)
 end
+
+function _falling_factorial(y, ::Val{A}) where {A}
+    factors = ntuple(k -> y - (k - 1), Val(A))
+    return prod(factors)
+end
+
+function _pow_poly_step(c::NTuple{M}, yk) where {M}
+    return ntuple(i -> i < M ? yk * c[i] + i * c[i + 1] : yk * c[i], Val(M))
+end
+
 function _pow_poly_coeffs(y, ::Val{A}, ::Val{B}) where {A,B}
-    c = _pow_poly_coeffs(y, Val(A - 1), Val(B))
-    yk = y - (A - 1)
-    return ntuple(i -> i <= B ? yk * c[i] + i * c[i + 1] : yk * c[i], Val(B + 1))
+    c = ntuple(i -> i == B + 1 ? oneunit(y) : zero(y), Val(B + 1))
+    for k in 0:(A - 1)
+        c = _pow_poly_step(c, y - k)
+    end
+    return c
 end
 
 function (::SafeLogDerivative{N})(x::T)::T where {N,T<:FloatOrDual}
-    return if x > zero(x)
-        prod(1:(N - 1); init=isodd(N) ? one(x) : -one(x)) / Base.literal_pow(^, x, Val(N))
-    else
-        T(NaN)
-    end
+    return x > zero(x) ? _signed_factorial(x, Val(N - 1)) / x^N : T(NaN)
 end
 function (::SafeLogDerivative{N})(x) where {N}
-    return prod(1:(N - 1); init=isodd(N) ? one(x) : -one(x)) /
-           Base.literal_pow(^, x, Val(N))
+    return _signed_factorial(x, Val(N - 1)) / x^N
 end
 
-function (::SafePowDerivative{A,B})(
-    x::T1, y::T2
-) where {
-    A,
-    B,
-    T1<:Union{FloatOrDual,UnionAbstractQuantity},
-    T2<:Union{FloatOrDual,UnionAbstractQuantity},
-}
-    T = promote_type(T1, T2)
+function (::SafePowDerivative{A,B})(x::SafePowArg, y::SafePowArg) where {A,B}
+    T = promote_type(typeof(x), typeof(y))
     (isnan(x) || isnan(y)) && return T(NaN)
     if B == 0
-        p = prod(ntuple(k -> y - (k - 1), Val(A)))
+        p = _falling_factorial(y, Val(A))
         iszero(p) && return T(0)
         return convert(T, p * safe_pow(x, y - A))
     elseif x > zero(x)
-        return convert(T, x^(y - A) * evalpoly(log(x), _pow_poly_coeffs(y, Val(A), Val(B))))
+        coeffs = _pow_poly_coeffs(y, Val(A), Val(B))
+        return convert(T, x^(y - A) * evalpoly(log(x), coeffs))
     elseif iszero(x) && y > A
         return T(0)
     else
@@ -143,23 +147,20 @@ function (::SafePowDerivative{A,B})(
 end
 function (::SafePowDerivative{A,B})(x, y) where {A,B}
     if B == 0
-        return prod(ntuple(k -> y - (k - 1), Val(A))) * x^(y - A)
+        return _falling_factorial(y, Val(A)) * x^(y - A)
     end
-    return x^(y - A) * evalpoly(log(x), _pow_poly_coeffs(y, Val(A), Val(B)))
+    coeffs = _pow_poly_coeffs(y, Val(A), Val(B))
+    return x^(y - A) * evalpoly(log(x), coeffs)
 end
 
+#! format: off
 DD.operator_derivative(::typeof(safe_log), ::Val{1}, ::Val{1}) = SafeLogDerivative{1}()
-function DD.operator_derivative(::SafeLogDerivative{N}, ::Val{1}, ::Val{1}) where {N}
-    return SafeLogDerivative{N + 1}()
-end
+DD.operator_derivative(::SafeLogDerivative{N}, ::Val{1}, ::Val{1}) where {N} = SafeLogDerivative{N + 1}()
 DD.operator_derivative(::typeof(safe_pow), ::Val{2}, ::Val{1}) = SafePowDerivative{1,0}()
 DD.operator_derivative(::typeof(safe_pow), ::Val{2}, ::Val{2}) = SafePowDerivative{0,1}()
-function DD.operator_derivative(::SafePowDerivative{A,B}, ::Val{2}, ::Val{1}) where {A,B}
-    return SafePowDerivative{A + 1,B}()
-end
-function DD.operator_derivative(::SafePowDerivative{A,B}, ::Val{2}, ::Val{2}) where {A,B}
-    return SafePowDerivative{A,B + 1}()
-end
+DD.operator_derivative(::SafePowDerivative{A,B}, ::Val{2}, ::Val{1}) where {A,B} = SafePowDerivative{A + 1,B}()
+DD.operator_derivative(::SafePowDerivative{A,B}, ::Val{2}, ::Val{2}) where {A,B} = SafePowDerivative{A,B + 1}()
+#! format: on
 
 function neg(x)
     return -x
@@ -191,6 +192,7 @@ end
 
 # COV_EXCL_START
 # Strings
+#! format: off
 DE.get_op_name(::typeof(safe_pow)) = "^"
 DE.get_op_name(::typeof(safe_log)) = "log"
 DE.get_op_name(::typeof(safe_log2)) = "log2"
@@ -202,9 +204,8 @@ DE.get_op_name(::typeof(safe_acosh)) = "acosh"
 DE.get_op_name(::typeof(safe_atanh)) = "atanh"
 DE.get_op_name(::typeof(safe_sqrt)) = "sqrt"
 DE.get_op_name(::SafeLogDerivative{N}) where {N} = repeat("∂", N) * "log"
-function DE.get_op_name(::SafePowDerivative{A,B}) where {A,B}
-    return repeat("∂₁", A) * repeat("∂₂", B) * "[^]"
-end
+DE.get_op_name(::SafePowDerivative{A,B}) where {A,B} = repeat("∂₁", A) * repeat("∂₂", B) * "[^]"
+#! format: on
 
 # Strings that only get printed for pretty printing,
 # but not when saving to the file
