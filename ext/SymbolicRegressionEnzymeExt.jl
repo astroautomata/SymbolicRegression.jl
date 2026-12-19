@@ -40,7 +40,7 @@ function (g::GradEvaluator{<:Any,<:AutoEnzyme})(_, G, x::AbstractVector{T}) wher
 
     output = [zero(T)]
     doutput = [one(T)]
-    mode = isnothing(g.backend.mode) ? set_runtime_activity(Reverse) : g.backend.mode
+    mode = set_runtime_activity(something(g.backend.mode, Reverse))
 
     with_stacksize(32 * 1024 * 1024) do
         autodiff(
@@ -57,7 +57,7 @@ function (g::GradEvaluator{<:Any,<:AutoEnzyme})(_, G, x::AbstractVector{T}) wher
         extracted_gradient = extract_optimizable_gradient(
             g.extra.storage_tree, g.e.tree, g.e.refs
         )
-        length(extracted_gradient) == length(G) || throw(
+        length(extracted_gradient) != length(G) && throw(
             DimensionMismatch(
                 "extracted $(length(extracted_gradient)) parameter gradients for " *
                 "an optimization vector of length $(length(G))",

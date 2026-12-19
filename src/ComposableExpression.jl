@@ -135,12 +135,8 @@ function CO.set_optimizable_parameters!(ex::ComposableExpression, x, refs)
     return DE.set_scalar_constants!(ex, x, refs)
 end
 function CO.extract_optimizable_gradient(grad, ex::ComposableExpression, _refs)
+    grad isa ComposableExpression && return first(DE.get_scalar_constants(grad))
     return DE.extract_gradient(grad, ex)
-end
-function CO.extract_optimizable_gradient(
-    grad::ComposableExpression, ::ComposableExpression, _refs
-)
-    return first(DE.get_scalar_constants(grad))
 end
 
 function DE.allocate_container(
