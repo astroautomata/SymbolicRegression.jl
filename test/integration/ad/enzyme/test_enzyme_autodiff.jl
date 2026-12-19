@@ -25,22 +25,18 @@
     @testset "Expression" begin
         options = Options(; default_args...)
 
-        # Create expression with constants to optimize
         x1 = Expression(Node(Float64; feature=1); options.operators)
         x2 = Expression(Node(Float64; feature=2); options.operators)
-        # Start with slightly wrong constants
         tree = 2.0 * x1 + sin(2.5 * x2 + 0.9) - 1.4
 
         rng = StableRNG(0)
 
-        # Generate test data
         X = rand(rng, 2, 32) .* 10
         y = @. 2.1 * X[1, :] + sin(2.6 * X[2, :] + 0.8) - 1.5
         dataset = Dataset(X, y)
 
         member = PopMember(dataset, tree, options; deterministic=false)
 
-        # Run constant optimization
         optimized_member, num_evals = optimize_constants(
             dataset, copy(member), options; rng=rng
         )
@@ -154,5 +150,75 @@
         @test_throws ArgumentError GradEvaluator(
             evaluator, AutoEnzyme(; mode=Enzyme.Forward)
         )
+    end
+end
+
+@testitem "Explicit Enzyme reverse mode returns the L2 loss and gradient" begin
+    using SymbolicRegression
+    using SymbolicRegression.ConstantOptimizationModule:
+        Evaluator, EvaluatorContext, GradEvaluator, get_optimizable_parameters
+    using DifferentiationInterface: AutoEnzyme
+    using Enzyme: Enzyme
+
+    backend = AutoEnzyme(; mode=Enzyme.Reverse)
+    options = Options(; binary_operators=(*,), autodiff_backend=backend)
+    dataset = Dataset(reshape([1.0, 2.0], 1, :), zeros(2))
+    ex = 3.0 * Expression(Node(Float64; feature=1); options.operators)
+    _, refs = get_optimizable_parameters(ex, options)
+    evaluator = Evaluator(ex, refs, EvaluatorContext(dataset, options, nothing))
+    g = GradEvaluator(evaluator, backend)
+    G = zeros(1)
+    @test g(nothing, G, [4.0]) == 40.0
+    @test G == [20.0]
+end
+
+@testitem "Enzyme returns template gradients in optimizable parameter order" begin
+    using SymbolicRegression
+    using SymbolicRegression.ConstantOptimizationModule:
+        Evaluator, EvaluatorContext, GradEvaluator, get_optimizable_parameters
+    using DifferentiationInterface: AutoEnzyme
+    using Enzyme: Enzyme
+
+    struct OnlyConstant <: Function end
+    (::OnlyConstant)(fs, params, (x,)) = fs.f(x) * params.p[1]
+    struct ConstantRefs{R}
+        inner::R
+        fixed::Float64
+    end
+    function SymbolicRegression.get_optimizable_parameters(
+        ::OnlyConstant, ex::TemplateExpression, options
+    )
+        values, refs = get_optimizable_parameters(nothing, ex, options)
+        return values[1:1], ConstantRefs(refs, values[2])
+    end
+    function SymbolicRegression.set_optimizable_parameters!(
+        ex::TemplateExpression, x, refs::ConstantRefs
+    )
+        return SymbolicRegression.set_optimizable_parameters!(
+            ex, [only(x), refs.fixed], refs.inner
+        )
+    end
+    function SymbolicRegression.extract_optimizable_gradient(
+        grad::TemplateExpression, ex::TemplateExpression, refs::ConstantRefs
+    )
+        return SymbolicRegression.extract_optimizable_gradient(grad, ex, refs.inner)[1:1]
+    end
+
+    backend = AutoEnzyme()
+    options = Options(; binary_operators=(*,), autodiff_backend=backend)
+    dataset = Dataset(reshape([1.0, 2.0], 1, :), zeros(2))
+    ctx = EvaluatorContext(dataset, options, nothing)
+    combine(fs, params, (x,)) = fs.f(x) * params.p[1]
+    for (combiner, x, loss, gradient) in (
+        (combine, [4.0, 5.0], 400.0, [200.0, 160.0]), (OnlyConstant(), [4.0], 64.0, [32.0])
+    )
+        structure = TemplateStructure{(:f,),(:p,)}(combiner; num_parameters=(; p=1))
+        f = ComposableExpression(Node{Float64}(; val=3.0); options.operators)
+        ex = TemplateExpression((; f); structure, options.operators, parameters=(; p=[2.0]))
+        initial, refs = get_optimizable_parameters(ex, options)
+        g = GradEvaluator(Evaluator(ex, refs, ctx), backend)
+        G = similar(initial)
+        @test g(nothing, G, x) == loss
+        @test G == gradient
     end
 end
