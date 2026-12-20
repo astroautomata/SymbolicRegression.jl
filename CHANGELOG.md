@@ -1,5 +1,36 @@
 # Changelog
 
+## [2.8.0](https://github.com/astroautomata/SymbolicRegression.jl/compare/v2.7.2...v2.8.0) (2026-12-20)
+
+
+### Features
+
+* add closed-form derivatives for safe_log and safe_pow ([#811](https://github.com/astroautomata/SymbolicRegression.jl/issues/811)) ([4ae9cd3](https://github.com/astroautomata/SymbolicRegression.jl/commit/4ae9cd30a3629657c7d63b116938dba51d09aa85))
+
+
+### Bug Fixes
+
+* avoid truncating combiner inputs in TemplateExpression get_tree ([0b63e8b](https://github.com/astroautomata/SymbolicRegression.jl/commit/0b63e8b4964e70bcaec2d28cb268127d132828e2))
+* avoid truncating combiner inputs in TemplateExpression get_tree ([6663531](https://github.com/astroautomata/SymbolicRegression.jl/commit/66635315ffb5812a47259f6de005d1603501e32b))
+* bound feature vector and use constructorof in TemplateExpression get_tree ([dba3a6c](https://github.com/astroautomata/SymbolicRegression.jl/commit/dba3a6c2723e028d91c9aa4342a1beec1afb5d11))
+* count shared GraphNode subtrees once in weighted complexity ([#786](https://github.com/astroautomata/SymbolicRegression.jl/issues/786)) ([edbe678](https://github.com/astroautomata/SymbolicRegression.jl/commit/edbe678e4f74a1688100db192d21d35cf3a53ce3))
+* keep NaN losses off the Pareto frontier ([#790](https://github.com/astroautomata/SymbolicRegression.jl/issues/790)) ([103f5d4](https://github.com/astroautomata/SymbolicRegression.jl/commit/103f5d4299222fa4af70110f4886ced4f3fdac1b))
+* match operator-keyed options against opmap-replaced operators ([#782](https://github.com/astroautomata/SymbolicRegression.jl/issues/782)) ([daae84e](https://github.com/astroautomata/SymbolicRegression.jl/commit/daae84e531f6d31afc44768f4d295fc1306dcd74))
+* optimize a child in the optimize mutation instead of the parent ([#789](https://github.com/astroautomata/SymbolicRegression.jl/issues/789)) ([8be1fc0](https://github.com/astroautomata/SymbolicRegression.jl/commit/8be1fc036538910642b8c6eb27dd4fd9719f7d2d))
+* rename the constant sign probability to the flip probability ([#788](https://github.com/astroautomata/SymbolicRegression.jl/issues/788)) ([b9b011d](https://github.com/astroautomata/SymbolicRegression.jl/commit/b9b011dc0df7f4f8841ed5a7e9a831cdb58f5347))
+* rescore population on batch before cycle evolution ([#814](https://github.com/astroautomata/SymbolicRegression.jl/issues/814)) ([6833c8d](https://github.com/astroautomata/SymbolicRegression.jl/commit/6833c8d0740262742ff7b6c1239b0093746b9eb7))
+
+
+### Performance Improvements
+
+* skip specialized_options in optimize_constants ([#801](https://github.com/astroautomata/SymbolicRegression.jl/issues/801)) ([f63dba1](https://github.com/astroautomata/SymbolicRegression.jl/commit/f63dba140f87653de84942b13fdcc8bbce41fd8e))
+
+
+### Dependencies
+
+* allow Optim 2.3 ([#812](https://github.com/astroautomata/SymbolicRegression.jl/issues/812)) ([7602d07](https://github.com/astroautomata/SymbolicRegression.jl/commit/7602d0794538ad9950e34a14876c3da6e8f2a0e2))
+* require PythonCall 0.9.37 ([#770](https://github.com/astroautomata/SymbolicRegression.jl/issues/770)) ([c6b5c79](https://github.com/astroautomata/SymbolicRegression.jl/commit/c6b5c790a67736d306d0e8511deb12439cc133ac))
+
 ## [2.7.2](https://github.com/astroautomata/SymbolicRegression.jl/compare/v2.7.1...v2.7.2) (2026-10-17)
 
 
