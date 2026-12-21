@@ -13,6 +13,7 @@ end
 
 ENV["SYMBOLIC_REGRESSION_TEST"] = "true"
 
-if TEST_GROUP == "integration/jet"
+if TEST_GROUP == "integration/jet" ||
+    (TEST_GROUP == "integration/ad/enzyme" && VERSION < v"1.11")
     set_preferences!("SymbolicRegression", "dispatch_doctor_mode" => "disable"; force=true)
 end
