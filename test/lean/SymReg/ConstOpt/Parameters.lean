@@ -21,7 +21,7 @@ inductive HookMethod where
   deriving DecidableEq
 
 -- Source: src/ConstantOptimization.jl:85-90; src/ComposableExpression.jl:131-133;
--- src/TemplateExpression.jl:491-496
+-- src/TemplateExpression.jl:491-498
 -- function get_optimizable_parameters(ex, options)
 --     return get_constants_for_optimization(ex)
 -- end
@@ -36,8 +36,8 @@ def getOptimizable {E A : Type} (method : HookMethod)
   | .composable => composable ex
   | .template => template ex
 
--- Source: src/ConstantOptimization.jl:115-120; src/ComposableExpression.jl:135-139;
--- src/TemplateExpression.jl:498-508
+-- Source: src/ConstantOptimization.jl:115-120; src/ComposableExpression.jl:134-136;
+-- src/TemplateExpression.jl:499-508
 -- function set_optimizable_parameters!(ex, x, refs)
 --     return set_constants_for_optimization!(ex, x, refs)
 -- end
@@ -52,18 +52,85 @@ def setOptimizable {E C R A : Type} (method : HookMethod)
   | .composable => composable ex x refs
   | .template => template ex x refs
 
--- Source: src/ConstantOptimization.jl:134-139
+-- Source: src/ConstantOptimization.jl:134-140; src/ComposableExpression.jl:137-140;
+-- src/TemplateExpression.jl:509-514
 -- function extract_optimizable_gradient(grad, ex, refs)
 --     return extract_gradient_for_optimization(grad, ex)
 -- end
 -- function extract_optimizable_gradient(grad, ex::Expression, refs)
+--     grad isa Expression && return first(get_scalar_constants(grad))
 --     return extract_gradient(grad, ex)
+-- end
+-- function CO.extract_optimizable_gradient(grad, ex::ComposableExpression, _refs)
+--     grad isa ComposableExpression && return first(DE.get_scalar_constants(grad))
+--     return DE.extract_gradient(grad, ex)
+-- end
+-- function CO.extract_optimizable_gradient(
+--     grad, e::TemplateExpression, _refs::TemplateOptimizableRefs
+-- )
+--     grad isa TemplateExpression && return first(DE.get_scalar_constants(grad))
+--     return DE.extract_gradient(grad, e)
 -- end
 def extractOptimizable {G E R A : Type} (method : HookMethod) (legacy scalar : G → E → A)
     (grad : G) (ex : E) (_refs : R) : A :=
   match method with
-  | .expression => scalar grad ex
-  | .fallback | .composable | .template => legacy grad ex
+  | .expression | .composable | .template => scalar grad ex
+  | .fallback => legacy grad ex
+
+/-- Dispatch on refs precedes the `isa` checks in the stock method bodies.
+`template` denotes TemplateOptimizableRefs, `custom` an applicable more specific method. -/
+inductive GradientDispatch (F : Type) where
+  | ordinary
+  | template
+  | custom (hook : F)
+
+def extractByType {S G E R A T : Type} (method gradMethod : HookMethod)
+    (legacy scalar : G → E → Effect S A) (getScalar : G → Effect S (A × T))
+    (resolve : R → GradientDispatch (G → E → R → Effect S A))
+    (grad : G) (ex : E) (refs : R) : Effect S A :=
+  match resolve refs, method with
+  | .custom hook, _ => hook grad ex refs
+  | .ordinary, .template => legacy grad ex
+  | _, _ =>
+    let stock : G → E → Effect S A := fun g e => do
+      if gradMethod = method then
+        let (values, _) ← getScalar g
+        pure values
+      else scalar g e
+    extractOptimizable method legacy stock grad ex refs
+
+theorem customExtraction {S G E R A T : Type} (method gradMethod : HookMethod)
+    (legacy scalar : G → E → Effect S A) (getScalar : G → Effect S (A × T))
+    (resolve : R → GradientDispatch (G → E → R → Effect S A))
+    (grad : G) (ex : E) (refs : R) (hook : G → E → R → Effect S A)
+    (h : resolve refs = .custom hook) :
+    extractByType method gradMethod legacy scalar getScalar resolve grad ex refs =
+      hook grad ex refs := by
+  cases method <;> simp [extractByType, h]
+
+example :
+    let get := fun g : List Nat => (pure (g, ()) : Effect Unit (List Nat × Unit))
+    let extract := fun (g : List Nat) (_ : Unit) => (pure g : Effect Unit (List Nat))
+    let select := fun (g : List Nat) (_ : Unit) (i : Nat) =>
+      (pure (g.drop i) : Effect Unit (List Nat))
+    extractByType .expression .expression extract extract get (fun _ => .custom select)
+      [7, 11] () 1 () = (.ok [11], ()) := rfl
+
+theorem shadowExtraction {S G E R A T : Type} (method : HookMethod)
+    (legacy scalar : G → E → Effect S A) (getScalar : G → Effect S (A × T))
+    (grad : G) (ex : E) (refs : R) (s : S) (h : method ≠ .fallback) :
+    extractByType method method legacy scalar getScalar
+      (fun _ => if method = .template then .template else .ordinary) grad ex refs s =
+      match getScalar grad s with
+      | (.ok (values, _), after) => (.ok values, after)
+      | (.error err, after) => (.error err, after) := by
+  cases hg : getScalar grad s with
+  | mk result after =>
+    cases result with
+    | error _ => cases method <;> simp_all [extractByType, extractOptimizable]
+    | ok pair =>
+      rcases pair with ⟨values, shadowRefs⟩
+      cases method <;> simp_all [extractByType, extractOptimizable]
 
 /-- Owning-context fallback, `src/ConstantOptimization.jl:100-102`.
 Expression integrations may override this method; the fallback itself ignores context. -/
@@ -77,23 +144,29 @@ inductive HookCall where
   deriving DecidableEq
 
 def hookDispatch : Prop :=
-  ∀ method (expression vector refs otherRefs gradient : Nat) (before : List HookCall),
+  ∀ method gradMethod (expression vector refs otherRefs gradient : Nat) (before : List HookCall),
     let get := fun kind ex => modifyEffect (· ++ [.get kind ex])
     let set := fun kind ex x rs => modifyEffect (· ++ [.set kind ex x rs])
     let extract := fun kind g ex => modifyEffect (· ++ [.extract kind g ex])
+    let shadow : Nat → Effect (List HookCall) (Unit × Nat) := fun g => do
+      get gradMethod g
+      pure ((), otherRefs)
     let operations : Effect (List HookCall) Unit := do
       getOptimizable method (get .fallback) (get .expression) (get .composable) (get .template) expression
       setOptimizable method (set .fallback) (set .expression) (set .composable) (set .template)
         expression vector refs
-      extractOptimizable method (extract .fallback) (extract .expression) gradient expression otherRefs
+      extractByType method gradMethod (extract .fallback) (extract .expression) shadow
+        (fun _ => if method = .template then .template else .ordinary) gradient expression refs
     operations before = (.ok (), before ++ [
       .get method expression, .set method expression vector refs,
-      .extract (if method = .expression then .expression else .fallback) gradient expression])
+      if method = .fallback then .extract .fallback gradient expression
+      else if gradMethod = method then .get gradMethod gradient
+      else .extract .expression gradient expression])
 
 theorem hookDispatch_holds : hookDispatch := by
-  intro method expression vector refs otherRefs gradient before
-  cases method <;>
-    simp [getOptimizable, setOptimizable, extractOptimizable, List.append_assoc]
+  intro method gradMethod expression vector refs otherRefs gradient before
+  cases method <;> cases gradMethod <;>
+    simp [getOptimizable, setOptimizable, extractByType, extractOptimizable, List.append_assoc]
 
 private def compatibilityOrderContract : Prop :=
   ∀ (E C R G A : Type) (ex : E) (x : C) (refs : R) (grad : G)

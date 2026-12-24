@@ -104,6 +104,31 @@ def noBackendNoPreparation : Prop :=
 theorem noBackendNoPreparation_holds : noBackendNoPreparation := by
   intro S svc ctx tree s; rfl
 
+def gradientMissingEnzyme : Prop :=
+  ∀ (S : Type) (svc : PrepServices S) ctx tree ad (s : S),
+    svc.isAutoEnzyme ad = true →
+    prepareGrad svc ctx tree (some ad) s =
+      (.error (.errorException "Please load the `Enzyme.jl` package."), s)
+
+theorem gradientMissingEnzyme_holds : gradientMissingEnzyme := by
+  intro S svc ctx tree ad s h
+  simp [prepareGrad, h]
+
+example :
+    let svc : PrepServices PrepStore := {
+      read := id
+      write := fun p _ => p
+      hash := fun _ => pure 0
+      treeType := fun tree _ => tree
+      acceptsType := fun _ _ _ _ _ => true
+      prepare := fun _ _ _ => failEffect .boundsError
+      isAutoEnzyme := fun ad => ad == 1 }
+    svc.isAutoEnzyme 1 = true ∧
+    (cachedPrep svc 0 1 2 {}).2.nextDictionary = 1 ∧
+    prepareGrad svc 0 2 (some 1) {} =
+      (.error (.errorException "Please load the `Enzyme.jl` package."), {}) :=
+  ⟨rfl, rfl, rfl⟩
+
 def gradientIgnoresValueRequest : Prop :=
   ∀ (C H R G P : Type) (g : GradEvaluator C H R G P) first second buffer x s,
     gradient g first buffer x s = gradient g second buffer x s

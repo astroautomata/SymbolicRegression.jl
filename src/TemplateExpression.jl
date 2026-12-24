@@ -509,6 +509,7 @@ end
 function CO.extract_optimizable_gradient(
     grad, e::TemplateExpression, _refs::TemplateOptimizableRefs
 )
+    grad isa TemplateExpression && return first(DE.get_scalar_constants(grad))
     return DE.extract_gradient(grad, e)
 end
 Base.@kwdef struct PreallocatedTemplateExpression{A,B}

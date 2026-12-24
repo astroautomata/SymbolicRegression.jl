@@ -4,23 +4,87 @@ namespace SymReg.Ext
 open DynExpr
 open SymReg.ConstOpt
 
-/-- `ext/SymbolicRegressionEnzymeExt.jl:18-29`. Storage references are obtained
-from the zero tree, independently of the evaluator's optimization references.
-External zeroing and reference discovery remain arbitrary functions. -/
-structure EnzymeStorage (H R : Type) where
+/-- `settings` identifies all reverse-mode options other than runtime activity. -/
+structure EnzymeReverseMode where
+  settings : Nat
+  runtimeActivity : Bool
+
+inductive EnzymeMode where
+  | defaultMode
+  | reverse (mode : EnzymeReverseMode)
+  | unsupported (display : String)
+
+structure EnzymePrepared (H : Type) where
   tree : H
-  refs : R
-  dataset : Nat
-  options : Nat
+  explicitMode : Option EnzymeReverseMode
 
-def prepareEnzyme {H R : Type} (zeroTree : H → H) (getRefs : H → R)
-    (zeroDataset zeroOptions : Nat → Nat) (tree : H) (dataset options : Nat) :
-    EnzymeStorage H R :=
-  let shadow := zeroTree tree
-  ⟨shadow, getRefs shadow, zeroDataset dataset, zeroOptions options⟩
+-- Source: ext/SymbolicRegressionEnzymeExt.jl:18-28
+/-
+function GradEvaluator(f::F, backend::AE) where {F<:Evaluator,AE<:AutoEnzyme}
+    if !isnothing(backend.mode) && !(backend.mode isa ReverseMode)
+        throw(
+            ArgumentError(
+                "Unsupported Enzyme mode `$(backend.mode)`: only reverse modes (`ReverseMode`) are supported.",
+            ),
+        )
+    end
+    storage_tree = make_zero(f.tree)
+    return GradEvaluator(f, nothing, backend, (; storage_tree))
+end
+-/
+def prepareEnzyme {H W : Type} (makeZero : H → Effect W H) (mode : EnzymeMode)
+    (tree : H) : Effect W (EnzymePrepared H) := do
+  let explicitMode : Option EnzymeReverseMode ← match mode with
+    | .defaultMode => pure none
+    | .reverse m => pure (some m)
+    | .unsupported name => failEffect (.argumentError
+        s!"Unsupported Enzyme mode `{name}`: only reverse modes (`ReverseMode`) are supported.")
+  let shadow ← makeZero tree
+  pure ⟨shadow, explicitMode⟩
 
+-- Source: ext/SymbolicRegressionEnzymeExt.jl:43
+--     mode = set_runtime_activity(something(g.backend.mode, Reverse))
+def enzymeMode {H : Type} (g : EnzymePrepared H) (defaultReverse : EnzymeReverseMode) :
+    EnzymeReverseMode :=
+  let mode := g.explicitMode.getD defaultReverse
+  { mode with runtimeActivity := true }
 
--- Source: ext/SymbolicRegressionEnzymeExt.jl:32-35
+def enzymeModes : Prop :=
+  ∀ (H W : Type) (makeZero : H → Effect W H) tree w name (requested defaultReverse : EnzymeReverseMode),
+    prepareEnzyme makeZero (.unsupported name) tree w =
+      (.error (.argumentError
+        s!"Unsupported Enzyme mode `{name}`: only reverse modes (`ReverseMode`) are supported."), w) ∧
+    ∀ shadow after, makeZero tree w = (.ok shadow, after) →
+      (∃ g, prepareEnzyme makeZero .defaultMode tree w = (.ok g, after) ∧
+        g.tree = shadow ∧ enzymeMode g defaultReverse = ⟨defaultReverse.settings, true⟩) ∧
+      (∃ g, prepareEnzyme makeZero (.reverse requested) tree w = (.ok g, after) ∧
+        g.tree = shadow ∧ enzymeMode g defaultReverse = ⟨requested.settings, true⟩)
+
+theorem enzymeModes_holds : enzymeModes := by
+  intro H W makeZero tree w name requested defaultReverse
+  refine ⟨rfl, ?_⟩
+  intro shadow after hz
+  exact ⟨⟨⟨shadow, none⟩, by simp [prepareEnzyme, hz], rfl, rfl⟩,
+    ⟨⟨shadow, some requested⟩, by simp [prepareEnzyme, hz], rfl, rfl⟩⟩
+
+example :
+    let makeZero : Nat → Effect Nat Nat := fun n => do
+      modifyEffect (· + 1)
+      pure (n + 1)
+    prepareEnzyme makeZero (.unsupported "Forward") 3 0 =
+    (.error (.argumentError "Unsupported Enzyme mode `Forward`: only reverse modes (`ReverseMode`) are supported."), 0) ∧
+    (∃ g, prepareEnzyme makeZero .defaultMode 3 0 = (.ok g, 1) ∧
+      enzymeMode g ⟨2, false⟩ = ⟨2, true⟩) ∧
+    (∃ g, prepareEnzyme makeZero (.reverse ⟨7, false⟩) 3 0 = (.ok g, 1) ∧
+      enzymeMode g ⟨2, false⟩ = ⟨7, true⟩) :=
+  ⟨rfl, ⟨⟨4, none⟩, rfl, rfl⟩, ⟨⟨4, some ⟨7, false⟩⟩, rfl, rfl⟩⟩
+
+/-- Disjoint storage depends on the external `make_zero` allocation law. -/
+def enzymePreparation : Prop :=
+  ∀ (W : Type) (makeZero : List Nat → Effect W (List Nat)) mode tree w g after,
+    prepareEnzyme makeZero mode tree w = (.ok g, after) → ∀ a ∈ g.tree, a ∉ tree
+
+-- Source: ext/SymbolicRegressionEnzymeExt.jl:30-33
 /-
 function evaluator(tree, dataset, options, output)
     output[] = eval_loss(tree, dataset, options; regularization=false)
@@ -55,33 +119,36 @@ theorem enzymeObjectiveAgreement_holds : enzymeObjectiveAgreement := by
 
 example : ({ heap := (), log := [.write 0 [JF.fin 1]] } : EvalState JF Unit).context = none := rfl
 
+/-- The evaluator is the single fixed callback; other primals and shadows
+are identified by their addresses. -/
+inductive EnzymeArg (A : Type) where
+  | const (primal : A)
+  | duplicated (primal shadow : A)
+
 structure EnzymeArgs where
-  tree : Nat
-  treeShadow : Nat
-  dataset : Nat
-  datasetShadow : Nat
-  options : Nat
-  optionsShadow : Nat
-  outputCell : Nat
-  seedCell : Nat
+  mode : EnzymeReverseMode
+  evaluator : EnzymeArg Unit
+  tree : EnzymeArg Nat
+  dataset : EnzymeArg Nat
+  options : EnzymeArg Nat
+  output : EnzymeArg Nat
 
 inductive EnzymeCall (C R : Type) where
   | write (tree : Nat) (x : List C) (refs : R)
   | resetTree (tree : Nat)
-  | resetDataset (dataset : Nat)
-  | resetOptions (options : Nat)
   | allocate (value : C)
   | reverse (stacksize : Nat) (args : EnzymeArgs)
-  | extract (tree : Nat)
+  | extract (shadowTree tree : Nat) (refs : R)
   | broadcast (buffer : Nat) (values : List C)
   | readOutput (cell : Nat)
 
 structure EnzymeServices (C R W : Type) where
-  scalarSet : Nat → List C → R → Effect W Unit
+  paramSet : Nat → List C → R → Effect W Unit
   remakeZero : Nat → Effect W Unit
   allocate : C → Effect W Nat
+  defaultReverse : EnzymeReverseMode
   reverse : Nat → EnzymeArgs → Effect W Unit
-  extract : Nat → Effect W (List C)
+  extract : Nat → Nat → R → Effect W (List C)
   broadcast : Nat → List C → Effect W Unit
   readOutput : Nat → Effect W C
 
@@ -92,155 +159,195 @@ private def enzymeCall {C R W A : Type} (event : EnzymeCall C R) (act : Effect W
 
 abbrev enzymeStackSize : Nat := 32 * 1024 * 1024
 
--- Source: ext/SymbolicRegressionEnzymeExt.jl:39-64
+private def enzymeWrite {C R W : Type} (paramSet : Nat → List C → R → Effect W Unit)
+    (tree : Nat) (x : List C) (refs : R) :=
+  enzymeCall (.write tree x refs) (paramSet tree x refs)
+
+-- Source: ext/SymbolicRegressionEnzymeExt.jl:37-69
 /-
 function (g::GradEvaluator{<:Any,<:AutoEnzyme})(_, G, x::AbstractVector{T}) where {T}
-    set_scalar_constants!(g.e.tree, x, g.e.refs)
+    set_optimizable_parameters!(g.e.tree, x, g.e.refs)
     remake_zero!(g.extra.storage_tree)
-    remake_zero!(g.extra.storage_dataset)
-    remake_zero!(g.extra.storage_options)
 
     output = [zero(T)]
     doutput = [one(T)]
+    mode = set_runtime_activity(something(g.backend.mode, Reverse))
 
     with_stacksize(32 * 1024 * 1024) do
         autodiff(
-            Reverse,
-            evaluator,
+            mode,
+            Const(evaluator),
             Duplicated(g.e.tree, g.extra.storage_tree),
-            Duplicated(g.e.ctx.dataset, g.extra.storage_dataset),
-            Duplicated(g.e.ctx.options, g.extra.storage_options),
+            Const(g.e.ctx.dataset),
+            Const(g.e.ctx.options),
             Duplicated(output, doutput),
         )
     end
 
     if G !== nothing
-        # TODO: This is redundant since we already have the references.
-        # Should just be able to extract from the references directly.
-        G .= first(get_scalar_constants(g.extra.storage_tree))
+        extracted_gradient = extract_optimizable_gradient(
+            g.extra.storage_tree, g.e.tree, g.e.refs
+        )
+        length(extracted_gradient) != length(G) && throw(
+            DimensionMismatch(
+                "extracted $(length(extracted_gradient)) parameter gradients for " *
+                "an optimization vector of length $(length(G))",
+            ),
+        )
+        G .= extracted_gradient
     end
     return output[]
 end
 -/
-def enzymeGradient {C R S W : Type} [Zero C] [OfNat C 1] (f : EnzymeServices C R W)
-    (tree dataset options : Nat) (refs : R) (shadow : EnzymeStorage Nat S)
-    (buffer : Option Nat) (x : List C) : Effect (W × List (EnzymeCall C R)) C := do
-  enzymeCall (.write tree x refs) (f.scalarSet tree x refs)
-  enzymeCall (.resetTree shadow.tree) (f.remakeZero shadow.tree)
-  enzymeCall (.resetDataset shadow.dataset) (f.remakeZero shadow.dataset)
-  enzymeCall (.resetOptions shadow.options) (f.remakeZero shadow.options)
+def enzymeRun {C R W : Type} [Zero C] [OfNat C 1] (f : EnzymeServices C R W)
+    (tree dataset options : Nat) (refs : R) (g : EnzymePrepared Nat)
+    (x : List C) : Effect (W × List (EnzymeCall C R)) Nat := do
+  enzymeWrite f.paramSet tree x refs
+  enzymeCall (.resetTree g.tree) (f.remakeZero g.tree)
   let output ← enzymeCall (.allocate 0) (f.allocate 0)
   let seed ← enzymeCall (.allocate 1) (f.allocate 1)
-  let args : EnzymeArgs :=
-    ⟨tree, shadow.tree, dataset, shadow.dataset, options, shadow.options, output, seed⟩
+  let args : EnzymeArgs := ⟨enzymeMode g f.defaultReverse, .const (),
+    .duplicated tree g.tree, .const dataset, .const options, .duplicated output seed⟩
   enzymeCall (.reverse enzymeStackSize args) (f.reverse enzymeStackSize args)
-  if let some g := buffer then
-    let values ← enzymeCall (.extract shadow.tree) (f.extract shadow.tree)
-    enzymeCall (.broadcast g values) (f.broadcast g values)
+  pure output
+
+def enzymeGradient {C R W : Type} [Zero C] [OfNat C 1] (f : EnzymeServices C R W)
+    (tree dataset options : Nat) (refs : R) (g : EnzymePrepared Nat)
+    (buffer : Option (Nat × Nat)) (x : List C) : Effect (W × List (EnzymeCall C R)) C := do
+  let output ← enzymeRun f tree dataset options refs g x
+  if let some (dest, n) := buffer then
+    let values ← enzymeCall (.extract g.tree tree refs) (f.extract g.tree tree refs)
+    if values.length ≠ n then
+      failEffect (.dimensionMismatch
+        s!"extracted {values.length} parameter gradients for an optimization vector of length {n}")
+    enzymeCall (.broadcast dest values) (f.broadcast dest values)
   enzymeCall (.readOutput output) (f.readOutput output)
 
+private theorem enzymeRunRouting {C R W : Type} [Zero C] [OfNat C 1]
+    (f : EnzymeServices C R W) (tree dataset options : Nat) (refs : R) (g : EnzymePrepared Nat)
+    (x : List C) (w : W) (events : List (EnzymeCall C R)) (output : Nat)
+    (out : W × List (EnzymeCall C R))
+    (h : enzymeRun f tree dataset options refs g x (w, events) = (.ok output, out)) :
+    ∃ seed, out.2 = events ++
+      [.write tree x refs, .resetTree g.tree, .allocate 0, .allocate 1,
+       .reverse (32 * 1024 * 1024) ⟨enzymeMode g f.defaultReverse, .const (),
+         .duplicated tree g.tree, .const dataset, .const options, .duplicated output seed⟩] := by
+  rcases h1 : f.paramSet tree x refs w with ⟨r1, w1⟩
+  cases r1 <;> simp [enzymeRun, enzymeWrite, enzymeCall, h1] at h
+  rcases h2 : f.remakeZero g.tree w1 with ⟨r2, w2⟩
+  cases r2 <;> simp [h2] at h
+  rcases ho : f.allocate 0 w2 with ⟨outCell, wOut⟩
+  cases outCell with
+  | error err => simp [ho] at h
+  | ok cell =>
+    rcases hd : f.allocate 1 wOut with ⟨seedCell, wSeed⟩
+    cases seedCell with
+    | error err => simp [ho, hd] at h
+    | ok seed =>
+      simp [ho, hd] at h
+      rcases hr : f.reverse enzymeStackSize
+          ⟨enzymeMode g f.defaultReverse, .const (), .duplicated tree g.tree,
+            .const dataset, .const options, .duplicated cell seed⟩ wSeed with ⟨r, wRev⟩
+      cases r <;> simp [hr] at h
+      obtain ⟨rfl, rfl⟩ := h
+      exact ⟨seed, by simp⟩
+
 def enzymeGradientRouting : Prop :=
-  ∀ (C R S W : Type) [Zero C] [OfNat C 1] (f : EnzymeServices C R W),
-    ∀
-    tree dataset options refs (shadow : EnzymeStorage Nat S) g x w events value out,
-    enzymeGradient f tree dataset options refs shadow (some g) x (w, events) =
+  ∀ (C R W : Type) [Zero C] [OfNat C 1] (f : EnzymeServices C R W),
+    ∀ tree dataset options refs (g : EnzymePrepared Nat) dest n x w events value out,
+    enzymeGradient f tree dataset options refs g (some (dest, n)) x (w, events) =
       (.ok value, out) →
-    ∃ output seed values, out.2 = events ++
-        [.write tree x refs, .resetTree shadow.tree, .resetDataset shadow.dataset,
-         .resetOptions shadow.options, .allocate 0, .allocate 1,
-         .reverse (32 * 1024 * 1024)
-            ⟨tree, shadow.tree, dataset, shadow.dataset, options, shadow.options, output, seed⟩,
-         .extract shadow.tree, .broadcast g values, .readOutput output] ∧
+    ∃ output seed, ∃ values : List C, values.length = n ∧ out.2 = events ++
+      [.write tree x refs, .resetTree g.tree, .allocate 0, .allocate 1,
+       .reverse (32 * 1024 * 1024) ⟨enzymeMode g f.defaultReverse, .const (),
+         .duplicated tree g.tree, .const dataset, .const options, .duplicated output seed⟩,
+       .extract g.tree tree refs, .broadcast dest values, .readOutput output] ∧
       ∃ beforeRead, f.readOutput output beforeRead = (.ok value, out.1)
 
 theorem enzymeGradientRouting_holds : enzymeGradientRouting := by
-  intro C R S W _ _ f tree dataset options refs shadow g x w events value out h
-  rcases h1 : f.scalarSet tree x refs w with ⟨r1, w1⟩
-  cases r1 <;> simp [enzymeGradient, enzymeCall, h1] at h
-  rcases h2 : f.remakeZero shadow.tree w1 with ⟨r2, w2⟩
-  cases r2 <;> simp [enzymeCall, h2] at h
-  rcases h3 : f.remakeZero shadow.dataset w2 with ⟨r3, w3⟩
-  cases r3 <;> simp [enzymeCall, h3] at h
-  rcases h4 : f.remakeZero shadow.options w3 with ⟨r4, w4⟩
-  cases r4 <;> simp [enzymeCall, h4] at h
-  rcases ho : f.allocate 0 w4 with ⟨outCell, wOut⟩
-  cases outCell with
-  | error err => simp [enzymeCall, ho] at h
+  intro C R W _ _ f tree dataset options refs g dest n x w events value out h
+  rcases hr : enzymeRun f tree dataset options refs g x (w, events) with ⟨r, wRev, evRev⟩
+  cases r with
+  | error _ => simp [enzymeGradient, hr] at h
   | ok output =>
-    rcases hd : f.allocate 1 wOut with ⟨seedCell, wSeed⟩
-    cases seedCell with
-    | error err => simp [enzymeCall, ho, hd] at h
-    | ok seed =>
-      simp [enzymeCall, ho, hd] at h
-      rcases h5 : f.reverse enzymeStackSize
-          ⟨tree, shadow.tree, dataset, shadow.dataset, options, shadow.options, output, seed⟩ wSeed
-        with ⟨r5, w5⟩
-      cases r5 <;> simp [enzymeCall, h5] at h
-      rcases h6 : f.extract shadow.tree w5 with ⟨r6, w6⟩
-      cases r6 with
-      | error _ => simp [enzymeCall, h6] at h
-      | ok values =>
-        simp [enzymeCall, h6] at h
-        rcases h7 : f.broadcast g values w6 with ⟨r7, w7⟩
-        cases r7 <;> simp [enzymeCall, h7] at h
-        rcases h8 : f.readOutput output w7 with ⟨r8, w8⟩
-        cases r8 with
-        | error _ => simp [enzymeCall, h8] at h
+    obtain ⟨seed, he⟩ := enzymeRunRouting f tree dataset options refs g x w events output _ hr
+    change evRev = _ at he
+    rcases hx : f.extract g.tree tree refs wRev with ⟨rx, wX⟩
+    cases rx with
+    | error _ => simp [enzymeGradient, hr, enzymeCall, hx] at h
+    | ok values =>
+      by_cases hlen : values.length = n
+      · simp [enzymeGradient, hr, enzymeCall, hx, hlen] at h
+        rcases hb : f.broadcast dest values wX with ⟨rb, wB⟩
+        cases rb <;> simp [hb] at h
+        rcases ho : f.readOutput output wB with ⟨ro, wO⟩
+        cases ro with
+        | error _ => simp [ho] at h
         | ok _ =>
-          simp only [enzymeCall, h8, Prod.mk.injEq, Except.ok.injEq] at h
+          simp only [ho, Except.ok.injEq] at h
           obtain ⟨rfl, rfl⟩ := h
-          exact ⟨output, seed, values, by simp [List.append_assoc], w7, h8⟩
+          exact ⟨output, seed, values, hlen, by simp [he, List.append_assoc], wB, ho⟩
+      · simp [enzymeGradient, hr, enzymeCall, hx, hlen] at h
+
+def enzymeGradientLength : Prop :=
+  ∀ (C R W : Type) [Zero C] [OfNat C 1] (f : EnzymeServices C R W),
+    ∀ tree dataset options refs (g : EnzymePrepared Nat) dest n x start output w events values after,
+    enzymeRun f tree dataset options refs g x start = (.ok output, (w, events)) →
+    f.extract g.tree tree refs w = (.ok values, after) → values.length ≠ n →
+    enzymeGradient f tree dataset options refs g (some (dest, n)) x start =
+      (.error (.dimensionMismatch
+        s!"extracted {values.length} parameter gradients for an optimization vector of length {n}"),
+       (after, events ++ [.extract g.tree tree refs]))
+
+theorem enzymeGradientLength_holds : enzymeGradientLength := by
+  intro C R W _ _ f tree dataset options refs g dest n x start output w events values after hr hx hn
+  simp [enzymeGradient, hr, enzymeCall, hx, hn]
 
 def enzymeNoBuffer : Prop :=
-  ∀ (C R S W : Type) [Zero C] [OfNat C 1] (f : EnzymeServices C R W),
-    ∀ tree dataset options refs (shadow : EnzymeStorage Nat S) x w events value out,
-    enzymeGradient f tree dataset options refs shadow none x (w, events) =
-      (.ok value, out) →
+  ∀ (C R W : Type) [Zero C] [OfNat C 1] (f : EnzymeServices C R W),
+    ∀ tree dataset options refs (g : EnzymePrepared Nat) x w events value out,
+    enzymeGradient f tree dataset options refs g none x (w, events) = (.ok value, out) →
     ∃ output seed, out.2 = events ++
-        [.write tree x refs, .resetTree shadow.tree, .resetDataset shadow.dataset,
-         .resetOptions shadow.options, .allocate 0, .allocate 1,
-         .reverse (32 * 1024 * 1024)
-            ⟨tree, shadow.tree, dataset, shadow.dataset, options, shadow.options, output, seed⟩,
-         .readOutput output] ∧
+      [.write tree x refs, .resetTree g.tree, .allocate 0, .allocate 1,
+       .reverse (32 * 1024 * 1024) ⟨enzymeMode g f.defaultReverse, .const (),
+         .duplicated tree g.tree, .const dataset, .const options, .duplicated output seed⟩,
+       .readOutput output] ∧
       ∃ beforeRead, f.readOutput output beforeRead = (.ok value, out.1)
 
 theorem enzymeNoBuffer_holds : enzymeNoBuffer := by
-  intro C R S W _ _ f tree dataset options refs shadow x w events value out h
-  rcases h1 : f.scalarSet tree x refs w with ⟨r1, w1⟩
-  cases r1 <;> simp [enzymeGradient, enzymeCall, h1] at h
-  rcases h2 : f.remakeZero shadow.tree w1 with ⟨r2, w2⟩
-  cases r2 <;> simp [enzymeCall, h2] at h
-  rcases h3 : f.remakeZero shadow.dataset w2 with ⟨r3, w3⟩
-  cases r3 <;> simp [enzymeCall, h3] at h
-  rcases h4 : f.remakeZero shadow.options w3 with ⟨r4, w4⟩
-  cases r4 <;> simp [enzymeCall, h4] at h
-  rcases ho : f.allocate 0 w4 with ⟨outCell, wOut⟩
-  cases outCell with
-  | error err => simp [enzymeCall, ho] at h
+  intro C R W _ _ f tree dataset options refs g x w events value out h
+  rcases hr : enzymeRun f tree dataset options refs g x (w, events) with ⟨r, wRev, evRev⟩
+  cases r with
+  | error _ => simp [enzymeGradient, hr] at h
   | ok output =>
-    rcases hd : f.allocate 1 wOut with ⟨seedCell, wSeed⟩
-    cases seedCell with
-    | error err => simp [enzymeCall, ho, hd] at h
-    | ok seed =>
-      simp [enzymeCall, ho, hd] at h
-      rcases h5 : f.reverse enzymeStackSize
-          ⟨tree, shadow.tree, dataset, shadow.dataset, options, shadow.options, output, seed⟩ wSeed
-        with ⟨r5, w5⟩
-      cases r5 <;> simp [enzymeCall, h5] at h
-      rcases h6 : f.readOutput output w5 with ⟨r6, w6⟩
-      cases r6 with
-      | error _ => simp [enzymeCall, h6] at h
-      | ok _ =>
-        simp only [enzymeCall, h6, Prod.mk.injEq, Except.ok.injEq] at h
-        obtain ⟨rfl, rfl⟩ := h
-        exact ⟨output, seed, by simp [List.append_assoc], w5, h6⟩
+    obtain ⟨seed, he⟩ := enzymeRunRouting f tree dataset options refs g x w events output _ hr
+    change evRev = _ at he
+    rcases ho : f.readOutput output wRev with ⟨ro, wO⟩
+    cases ro with
+    | error _ => simp [enzymeGradient, hr, enzymeCall, ho] at h
+    | ok _ =>
+      simp [enzymeGradient, hr, enzymeCall, ho] at h
+      obtain ⟨rfl, rfl⟩ := h
+      exact ⟨output, seed, by simp [he, List.append_assoc], wRev, ho⟩
+
+example :
+    let f : EnzymeServices Nat Nat Nat :=
+      { paramSet := fun _ _ _ => pure (), remakeZero := fun _ => pure (),
+        allocate := fun n => pure (10 + n), defaultReverse := ⟨2, false⟩,
+        reverse := fun _ _ => modifyEffect (· + 1), extract := fun _ _ _ => pure [7],
+        broadcast := fun _ _ => modifyEffect (· + 1), readOutput := fun _ => inspectEffect id }
+    let call := fun buffer => enzymeGradient f 1 2 3 4 ⟨5, none⟩ buffer [6] (0, [])
+    (call (some (8, 1))).1 = .ok 2 ∧ (call none).1 = .ok 1 ∧
+    (call (some (8, 2))).1 = .error (.dimensionMismatch
+      "extracted 1 parameter gradients for an optimization vector of length 2") :=
+  ⟨rfl, rfl, rfl⟩
 
 inductive TaskCall (A : Type) where
   | create (f : Unit → Jl A) (stacksize : Int)
   | schedule (task : Nat)
   | fetch (task : Nat)
 
--- Source: ext/SymbolicRegressionEnzymeExt.jl:37
+-- Source: ext/SymbolicRegressionEnzymeExt.jl:35
 -- with_stacksize(f::F, n) where {F} = fetch(schedule(Task(f, n)))
 def withStacksize {A : Type} (create : (Unit → Jl A) → Int → Jl Nat)
     (schedule : Nat → Jl Nat) (fetch : Nat → Jl A)
@@ -268,30 +375,43 @@ theorem stacksizeRouting_holds : stacksizeRouting := by
     fun task err h h' => by simp [withStacksize, h, h'],
     fun task scheduled h h' => by simp [withStacksize, h, h']⟩
 
-/-- The scalar setter iterates refs via foreach
-(`src/TemplateExpression.jl:468-484`), whereas optimization returns the
-non-iterable TemplateOptimizableRefs (486-508). The extension forwards this
-wrapper without unwrapping scalar_refs. The Julia reproducer checks the
-resulting iteration MethodError before AD runs. -/
-def enzymeTemplateWrite {T : Type} (_x : SymReg.Templates.TConst T)
-    (_values : List T) (_refs : SymReg.Templates.TOptRefs) : Jl (SymReg.Templates.TConst T) :=
-  .error (.methodError "iterate(::TemplateOptimizableRefs)")
+section Template
+open SymReg.Templates
+
+/-- The built-in template specialization of the setter at
+`ext/SymbolicRegressionEnzymeExt.jl:38`, `src/TemplateExpression.jl:499-508`.
+Keep the heap even when the setter throws after a partial write. -/
+def enzymeTemplateWrite {T V : Type} (_root : Nat) (values : List T) (refs : TOptRefs) :
+    Effect (TConst T V) Unit := fun x =>
+  match optSet x values refs with
+  | .ok () state => (.ok (), state)
+  | .err error state => (.error error, state)
 
 def enzymeOptimizableHooks : Prop :=
-  ∀ (T : Type) fuel root (x : SymReg.Templates.TConst T) original refs,
+  ∀ (T V : Type) fuel root (x : TConst T V) original refs (values : List T) events,
     (templateHooks T fuel).get root x = .ok (original, refs) →
-    enzymeTemplateWrite x original refs = (templateHooks T fuel).set root original refs x
+    values.length = original.length →
+    enzymeWrite enzymeTemplateWrite root values refs (x, events) =
+      let log := events ++ [.write root values refs]
+      match templateSet x values refs.scalarRefs with
+      | .ok () state => (.ok (), (state, log))
+      | .err err state => (.error err, (state, log))
 
-theorem enzymeOptimizableHooks_refuted : ¬ enzymeOptimizableHooks := by
-  intro h
-  have hg : (templateHooks JF 2).get 7 SymReg.Templates.xTwoParams =
-      .ok ([JF.fin 2, .fin 5, .fin 7], ⟨[⟨1, [0]⟩], 3⟩) := rfl
-  have hh := h JF 2 7 SymReg.Templates.xTwoParams _ _ hg
-  have hs : ∃ out, (templateHooks JF 2).set 7 [.fin 2, .fin 5, .fin 7] ⟨[⟨1, [0]⟩], 3⟩
-      SymReg.Templates.xTwoParams = .ok out := ⟨_, rfl⟩
-  obtain ⟨_, hs⟩ := hs
-  rw [hs] at hh
-  cases hh
+theorem enzymeOptimizableHooks_holds : enzymeOptimizableHooks := by
+  intro T V fuel root x original refs values events hg hl
+  have hlen := (optGet_ok fuel x original refs hg).2
+  simp only [enzymeWrite, enzymeCall, enzymeTemplateWrite, optSet, ite_eq_left (hl.trans hlen.symm)]
+  cases templateSet x values refs.scalarRefs <;> rfl
+
+example :
+    let refs : TOptRefs := ⟨[⟨1, [0]⟩], 3⟩
+    let values : List JF := [.fin 4, .fin 5, .fin 6]
+    (templateHooks JF 2).get 7 xTwoParams = .ok ([.fin 2, .fin 5, .fin 7], refs) ∧
+    ∃ out, enzymeWrite enzymeTemplateWrite 7 values refs (xTwoParams, []) =
+      (.ok (), (out, [.write 7 values refs])) ∧
+      (templateHooks JF 2).get 7 out = .ok (values, refs) := ⟨rfl, _, rfl, rfl⟩
+
+end Template
 
 /-- `ext/SymbolicRegressionMooncakeExt.jl:13-21`. Zip stops at the shorter
 sequence; NoTangent is an assertion failure. Inner extraction remains arbitrary. -/
@@ -402,19 +522,5 @@ example : ([ [JF.fin 1], [JF.fin 2, .fin 3] ] : List (List JF)).length =
     [0, 1].length ∧
     ([ [JF.fin 1], [JF.fin 2, .fin 3] ] : List (List JF)).length =
       ([[], []] : List (List JF)).length := ⟨rfl, rfl⟩
-
-private def enzymePreparationRouting : Prop :=
-  ∀ (H R : Type) zeroTree getRefs zeroDataset zeroOptions (tree : H) dataset options,
-    let s : EnzymeStorage H R := prepareEnzyme zeroTree getRefs zeroDataset zeroOptions tree dataset options
-    s.tree = zeroTree tree ∧ s.refs = getRefs (zeroTree tree) ∧
-    s.dataset = zeroDataset dataset ∧ s.options = zeroOptions options
-
-def enzymeShadowIsolation : Prop :=
-  ∀ (zeroTree : List Nat → List Nat) (getRefs : List Nat → List Nat) zeroDataset zeroOptions
-    (tree : List Nat) dataset options (primalRefs : List Nat),
-    let shadow := prepareEnzyme zeroTree getRefs zeroDataset zeroOptions tree dataset options
-    primalRefs = getRefs tree → ∀ a ∈ shadow.refs, a ∉ primalRefs
-
-def enzymePreparation : Prop := enzymePreparationRouting ∧ enzymeShadowIsolation
 
 end SymReg.Ext
