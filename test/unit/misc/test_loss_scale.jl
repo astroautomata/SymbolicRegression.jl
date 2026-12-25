@@ -82,22 +82,6 @@ end
     end
 end
 
-@testitem "loss_scale in pareto_volume" begin
-    using SymbolicRegression.LoggingModule: pareto_volume
-
-    # Test data
-    test_losses = [0.5, 0.3, 0.2]
-    test_complexities = [1, 3, 5]
-
-    # Both should produce valid volumes
-    @test pareto_volume(test_losses, test_complexities, 10, false) > 0  # log mode
-    @test pareto_volume(test_losses, test_complexities, 10, true) > 0   # linear mode
-
-    # Test negative losses work with linear mode but not log mode
-    neg_losses = [0.1, -0.1, -0.5]
-    @test pareto_volume(neg_losses, test_complexities, 10, true) > 0    # works with linear
-end
-
 @testitem "loss_scale in MLJ interface" begin
     using SymbolicRegression
     using SymbolicRegression: get_options

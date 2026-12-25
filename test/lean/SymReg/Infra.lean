@@ -120,22 +120,16 @@ def entries : List Entry := [
     notes := "Prove indexed payload shape and rounded nested reduction correspondence; model Julia's ArgumentError for an empty outer mapped sum." },
   { id := "log-scalar-contents", juliaFile := log, juliaFns := ["_log_scalars"],
     statement := "Population diagnostics retain member order; equations use the last matching copied frontier member for each complexity; an empty frontier attempts conversion of Inf and preserves failure.",
-    preconditions := "Frontier copies reuse HofMig; complexity, renderer, conversion and volume are delegated.", status := .todo,
+    preconditions := "Frontier copies reuse HofMig; complexity, renderer, conversion and numeric height services are delegated.", status := .todo,
     prop := ``loggerScalarContents,
     notes := "Need the installed cache-hit/miss model and last-write dictionary proof; the prior proof used a pure complexity service." },
-  pe "log-orientation" log ["isleftof"]
-    "For exact rational coordinates, the strict orientation determinant decides left-of, and common translation preserves the verdict."
-    "Finite rational coordinates; excludes floating rounding and nonfinite values." ``geometryOrientation ``geometryOrientation_holds,
-  pe "log-hull-area-nonnegative" log ["convex_hull_area"]
-    "The empty hull has area zero; a nonempty hull has nonnegative area equal to half the absolute cyclic cross-product sum, including the closing edge."
-    "Finite exact rational coordinates; excludes floating overflow and rounding." ``hullAreaNonnegative ``hullAreaNonnegative_holds,
-  pe "log-hull-input-vertices" log ["convex_hull"]
-    "Every vertex in a terminating gift-wrapping execution belongs to the input point collection."
-    "Nonempty points; starting/current vertices in input; explicit terminating HullRun certificate. Witness in Logging.lean." ``hullVerticesInput ``hullVerticesInput_holds,
-  { id := "log-volume-preprocessing", juliaFile := log, juliaFns := ["pareto_volume"],
-    statement := "Empty losses return 0.0 without geometry; nonempty successful preprocessing passes the transformed points followed by the minimum-loss/largest-size and maximum-coordinate closure points, where extrema include the inserted point.",
-    preconditions := "Matching lengths and successful log transforms for the nonempty clause; geometry and extrema delegated.", status := .todo,
-    prop := ``volumeEmptyAndShape, notes := "Need list-append/zip proof and typed cat promotion at the geometry boundary." },
+  pe "log-volume-boundary" log ["pareto_volume"]
+    "An empty front returns 0.0. Mismatched loss and complexity lengths raise DimensionMismatch before evaluating any height."
+    "One-based vectors; the error message is abstracted." ``volumeBoundary ``volumeBoundary_holds,
+  pe "log-volume-monotone" log ["pareto_volume", "log_height", "linear_height"]
+    "The step sum never decreases when the running best loss never worsens over complexities 1 through maxsize. It increases strictly if any loss improves or a previously empty complexity gains an equation."
+    "Exact rational arithmetic, excluding floating rounding and overflow. Fronts have increasing complexities in range and decreasing losses. Both use the same positive, strictly decreasing height; these properties of the numeric services are assumed."
+    ``volumeMonotone ``volumeMonotone_holds,
   pe "trace-enable-and-identity" trace ["new_trace", "new_step_trace", "new_traced_steps", "reset_traced_steps!", "trace_mutation_type!", "trace_mutation_result!", "trace_identity_mutation!"]
     "Enabled trace and vector allocations start empty at fresh identities; disabled allocation and mutation do nothing; enabled identity sets three literal fields and reset clears the original vector."
     "Monotone supply beyond all live identities; string result/reason values." ``traceEnabled ``traceEnabled_holds,
