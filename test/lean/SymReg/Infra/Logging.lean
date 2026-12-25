@@ -1,12 +1,13 @@
 import SymReg.HofMig.Core
 import SymReg.Loss.Core
 import Init.Data.Rat.Lemmas
+import Init.Grind.Ordered.Rat
 
 namespace SymReg.Infra
 open DynExpr
 open SymReg.HofMig (Member Hof)
 
-/-- SRLogger, get_logger and constructor forwarding, src/Logging.jl:42-57.
+/-- SRLogger and constructor forwarding, src/Logging.jl:42-47.
 Counter arithmetic uses mathematical Int, before Julia machine-Int overflow. -/
 structure Logger where
   underlying : Nat
@@ -154,21 +155,65 @@ theorem loggerForwarding_holds : loggerForwarding := by
 
 example : (0 : Int) < 1 ∧ (0 : Int) ≤ 0 ∧ ([1] : List Int).all (· == 0) = false := by decide
 
-/-- Typed contents of _log_scalars, src/Logging.jl:117-162. Tree rendering,
-complexity and pareto_volume are supplied services; the front itself reuses HofMig. -/
+/-- Numeric services for src/Logging.jl:203-217. `epsilon` is eps(L). -/
+structure HeightServices where
+  epsilon : JF
+  log1p : JF → Jl JF
+  log : JF → Jl JF
+  hypot : JF → JF → Jl JF
+
+private def round64 := SymReg.Loss.LossPrecision.round .float64
+
+-- Source: src/Logging.jl:203-206
+def logHeight (s : HeightServices) (loss baseline : JF) : Jl JF := do
+  let reference := if SymReg.HofMig.less (.fin 0) baseline then round64 baseline else .fin 1
+  let ratio := round64 (loss / reference)
+  let numerator ← s.log1p (round64 (.fin 1 / round64 (ratio + s.epsilon)))
+  pure (round64 (numerator / (← s.log (.fin 10))))
+
+-- Source: src/Logging.jl:212-217
+def linearHeight (s : HeightServices) (loss baseline : JF) : Jl JF := do
+  let gain := round64 (round64 baseline - round64 loss)
+  let h ← s.hypot gain (.fin 1)
+  if SymReg.HofMig.less (.fin 0) gain then
+    pure (round64 (round64 (gain + h) / .fin 2))
+  else
+    pure (round64 (.fin 1 / round64 (.fin 2 * round64 (h - gain))))
+
+/-- The next step starts at the following complexity, or maxsize + 1 for the last
+step. Both the Float64 model and the exact sum use this loop (src/Logging.jl:186-196). -/
+private def foldSteps {ι α β : Type} {m : Type → Type} [Monad m] (stop : ι)
+    (add : β → α → ι → ι → m β) : List (ι × α) → β → m β
+  | [], volume => pure volume
+  | (c, loss) :: rest, volume => do
+    let next := (rest.head?.map Prod.fst).getD stop
+    foldSteps stop add rest (← add volume loss c next)
+
+-- Source: src/Logging.jl:179-197
+def paretoVolume (losses : List JF) (complexities : List Int) (maxsize : Int)
+    (baseline : JF) (linear : Bool) (s : HeightServices) : Jl JF := do
+  if losses.length != complexities.length then
+    throw (.dimensionMismatch "eachindex: arrays have different indices")
+  foldSteps (maxsize + 1) (fun volume loss c next => do
+    let height ← if linear then linearHeight s loss baseline else logHeight s loss baseline
+    let width := round64 (.fin ((next - c : Int) : Rat))
+    pure (round64 (volume + round64 (height * width)))) (complexities.zip losses) (.fin 0)
+
+/-- Typed contents of _log_scalars, src/Logging.jl:117-166. Tree rendering and
+complexity are supplied services; the front itself reuses HofMig. -/
 structure ScalarPayload where
   populationComplexities : List Int
   minLoss : JF
   paretoVolume : JF
   equations : Int → Option (JF × String)
 
-/-- Dict construction in src/Logging.jl:155-159: later repeated complexity keys
+/-- Dict construction in src/Logging.jl:159-163: later repeated complexity keys
 overwrite earlier equation values. -/
 def equationDictionary (writes : List (Int × JF × String)) : Int → Option (JF × String) :=
   writes.foldl (fun d (key,loss,equation) =>
     fun k => if k = key then some (loss,equation) else d k) (fun _ => none)
 
--- Source: src/Logging.jl:125-159
+-- Source: src/Logging.jl:125-165
 -- out["population"] = Dict(["complexities" => let
 --     complexities = Int[]
 --     for pop in pops, member in pop.members
@@ -183,7 +228,8 @@ def equationDictionary (writes : List (Int × JF × String)) : Int → Option (J
 -- out["summaries"] = Dict([
 --     "min_loss" => length(dominating) > 0 ? dominating[end].loss : L(Inf),
 --     "pareto_volume" => pareto_volume(
---         losses, complexities, options.maxsize, options.loss_scale == :linear
+--         losses, complexities, options.maxsize, dataset.baseline_loss,
+--         options.loss_scale == :linear,
 --     ),
 -- ])
 -- out["equations"] = let
@@ -200,14 +246,15 @@ def equationDictionary (writes : List (Int × JF × String)) : Int → Option (J
 def logScalars {S : Type} (pops : List (List Member)) (hall : Hof) (fresh : Nat)
     (complexity : Member → ExceptT JlError (StateM S) Int)
     (render : Member → Jl String) (convertLoss : JF → Jl JF)
-    (volume : List JF → List Int → Jl JF) : ExceptT JlError (StateM S) ScalarPayload := do
+    (maxsize : Int) (baseline : JF) (linear : Bool) (s : HeightServices) :
+    ExceptT JlError (StateM S) ScalarPayload := do
   let popSizes ← pops.flatten.mapM complexity
   let front := (SymReg.HofMig.calculatePareto hall fresh).1
   let losses := front.map Member.loss
   let sizes ← front.mapM complexity
   let minLoss ← ExceptT.mk fun s =>
     (match front.getLast? with | none => convertLoss .posInf | some m => .ok m.loss, s)
-  let area ← ExceptT.mk fun s => (volume losses sizes, s)
+  let area ← ExceptT.mk fun state => (paretoVolume losses sizes maxsize baseline linear s, state)
   let equations ← ExceptT.mk fun s => (front.mapM render, s)
   pure ⟨popSizes, minLoss, area,
     equationDictionary (sizes.zip (losses.zip equations))⟩
@@ -257,10 +304,10 @@ private def observedComplexity (size : Member → Int) (m : Member) :
   ExceptT.mk fun writes => (.ok (size m), writes ++ [(m.objectId, size m)])
 
 def loggerScalarContents : Prop := ∀ pops hall fresh (size : Member → Int)
-    (render : Member → String) convertLoss volume,
+    (render : Member → String) convertLoss maxsize baseline linear s,
   let front := (SymReg.HofMig.calculatePareto hall fresh).1
   let observed := ((logScalars pops hall fresh (observedComplexity size)
-    (fun m => .ok (render m)) convertLoss volume).run [])
+    (fun m => .ok (render m)) convertLoss maxsize baseline linear s).run [])
   observed.2 = (pops.flatten ++ front).map (fun m => (m.objectId,size m)) ∧
   (front = [] → ∀ e, convertLoss .posInf = .error e → observed.1 = .error e) ∧
   ∀ out, observed.1 = .ok out →
@@ -269,176 +316,201 @@ def loggerScalarContents : Prop := ∀ pops hall fresh (size : Member → Int)
       ((front.filter (fun m => size m == key)).getLast?).map
         (fun (m : Member) => (m.loss, render m)))
 
-/-- Finite geometric points reuse Rat arithmetic. Nonfinite log results, finite
-rounding and overflow are outside these finite-geometry claims. -/
-abbrev Point := Rat × Rat
+def volumeBoundary : Prop := ∀ maxsize baseline linear s,
+  paretoVolume [] [] maxsize baseline linear s = .ok (.fin 0) ∧
+  ∀ losses sizes, losses.length ≠ sizes.length →
+    paretoVolume losses sizes maxsize baseline linear s =
+      .error (.dimensionMismatch "eachindex: arrays have different indices")
 
-/-- isleftof's strict orientation determinant, src/Logging.jl:208-212. -/
-def orientation (p start finish : Point) : Rat :=
-  (finish.1-start.1)*(p.2-start.2) - (finish.2-start.2)*(p.1-start.1)
-
-def isLeftOf (p start finish : Point) : Bool := decide (orientation p start finish > 0)
-
-/-- Gift-wrapping inner scan, src/Logging.jl:194-199. -/
-def hullEndpoint (points : List Point) (current initial : Point) : Point :=
-  points.foldl (fun endpoint candidate =>
-    if endpoint = current || isLeftOf candidate current endpoint then candidate else endpoint) initial
-
-/-- An execution certificate for the while loop, src/Logging.jl:188-206.
-`start` is selected by stable minimum-x sorting, supplied separately. No artificial
-fuel is added to the source semantics. The certificate exists exactly for a
-terminating execution that closes at start. -/
-inductive HullRun (points : List Point) (first start : Point) : Point → List Point → Prop where
-  | close (current : Point) (h : hullEndpoint points current first = start) :
-      HullRun points first start current [current]
-  | next (current endpoint : Point) (rest : List Point)
-      (h : hullEndpoint points current first = endpoint) (ne : endpoint ≠ start)
-      (tail : HullRun points first start endpoint rest) :
-      HullRun points first start current (current :: rest)
-
-/-- Shoelace loop with final-to-first closing edge, src/Logging.jl:215-222. -/
-def edgeCross (a b : Point) : Rat := a.1*b.2-b.1*a.2
-
-def crossSum (first : Point) : List Point → Rat
-  | [] => 0
-  | [last] => edgeCross last first
-  | a :: b :: rest => edgeCross a b + crossSum first (b :: rest)
-
-def hullArea (hull : List Point) : Rat :=
-  match hull with
-  | [] => 0
-  | first :: rest => (crossSum first (first :: rest)).abs / 2
-
-abbrev FloatPoint := JF × JF
-
--- Source: src/Logging.jl:167-184
--- if length(losses) == 0
---     return 0.0
--- end
--- y = use_linear_scaling ? copy(losses) : @.(log10(losses + eps(L)))
--- x = @. log10(complexities)
--- push!(y, minimum(y))
--- push!(x, log10(maxsize + 1))
--- push!(y, maximum(y))
--- push!(x, maximum(x))
--- xy = cat(x, y; dims=2)
--- hull = convex_hull(xy)
--- return Float64(convex_hull_area(hull))
-def paretoVolume (losses : List JF) (complexities : List Int) (maxsize : Int)
-    (linear : Bool) (p : SymReg.Loss.LossPrecision)
-    (logLoss : JF → Jl JF) (logSize : Int → Jl JF) (epsilon : JF)
-    (minimum maximum : List JF → JF) (geometry : List FloatPoint → Jl JF) :
-    Jl JF × List (List FloatPoint) :=
-  match losses with
-  | [] => (.ok (.fin 0), [])
-  | _ :: _ =>
-    let preprocessed : Jl (List FloatPoint) := do
-      let y ← if linear then pure losses else losses.mapM (fun l => logLoss (p.round (l + epsilon)))
-      let x ← complexities.mapM logSize
-      let y' := y ++ [minimum y]
-      let largest ← logSize (maxsize + 1)
-      let x' := x ++ [largest]
-      let top := maximum y'
-      let right := maximum x'
-      if x'.length != y'.length then throw (.dimensionMismatch "incompatible cat dimensions")
-      pure ((x' ++ [right]).zip (y' ++ [top]))
-    match preprocessed with
-    | .error e => (.error e, [])
-    | .ok points =>
-      ((geometry points).map (SymReg.Loss.LossPrecision.round .float64), [points])
-
-private def geometryOrientationContract : Prop := ∀ p start finish,
-  isLeftOf p start finish = decide (
-    (finish.1-start.1)*(p.2-start.2) - (finish.2-start.2)*(p.1-start.1) > 0)
-
-private theorem geometryOrientationContract_holds : geometryOrientationContract := by intro p start finish; rfl
-
-private def geometryOrientationLaw : Prop := ∀ p start finish (dx dy : Rat),
-  isLeftOf (p.1 + dx, p.2 + dy) (start.1 + dx, start.2 + dy)
-    (finish.1 + dx, finish.2 + dy) = isLeftOf p start finish
-
-private theorem geometryOrientationLaw_holds : geometryOrientationLaw := by
-  intro p start finish dx dy
-  have cancel (x y z : Rat) : (x + z) - (y + z) = x - y := by
-    grind [Rat.sub_def, Rat.add_assoc, Rat.add_comm, Rat.add_left_comm]
-  simp [isLeftOf, orientation, cancel]
-
-def geometryOrientation : Prop := geometryOrientationContract ∧ geometryOrientationLaw
-
-theorem geometryOrientation_holds : geometryOrientation := ⟨geometryOrientationContract_holds, geometryOrientationLaw_holds⟩
-
-def hullAreaNonnegative : Prop :=
-  hullArea [] = 0 ∧ ∀ (first : Point) (rest : List Point),
-    let hull := first :: rest
-    hullArea hull = ((hull.zip (rest ++ [first])).map
-      (fun pair : Point × Point => pair.1.1 * pair.2.2 - pair.2.1 * pair.1.2)).sum.abs / 2 ∧
-    0 ≤ hullArea hull
-
-private theorem crossSum_zip (first a : Point) (rest : List Point) :
-    crossSum first (a :: rest) =
-      (((a :: rest).zip (rest ++ [first])).map (fun (a,b) => edgeCross a b)).sum := by
-  induction rest generalizing a with
-  | nil => simp [crossSum, Rat.add_zero]
-  | cons b rest ih => simp [crossSum, ih b]
-
-theorem hullAreaNonnegative_holds : hullAreaNonnegative := by
+theorem volumeBoundary_holds : volumeBoundary := by
+  intro maxsize baseline linear s
   refine ⟨rfl, ?_⟩
-  intro first rest
-  constructor
-  · rw [hullArea, crossSum_zip]
+  intro losses sizes h
+  simp [paretoVolume, h]
+  rfl
+
+/-- Fronts list the successive improvements, in order of increasing complexity. -/
+abbrev Front := List (Nat × Rat)
+
+def validFront (n : Nat) (xs : Front) : Prop :=
+  (∀ p ∈ xs, 1 ≤ p.1 ∧ p.1 ≤ n) ∧
+  xs.Pairwise (fun a b => a.1 < b.1 ∧ b.2 < a.2)
+
+/-- Last affordable step, hence the running minimum on a valid front. -/
+def bestAt (k : Nat) : Front → Option Rat
+  | [] => none
+  | (c, x) :: xs => if c ≤ k then (bestAt k xs).or (some x) else none
+
+def exactVolume (h : Rat → Rat) (n : Nat) (xs : Front) : Rat :=
+  foldSteps (m := Id) (n + 1) (fun v x c next => v + h x * ((next - c : Nat) : Rat)) xs 0
+
+private def heightAt (h : Rat → Rat) (xs : Front) (k : Nat) : Rat :=
+  ((bestAt k xs).map h).getD 0
+
+private def sumTo (f : Nat → Rat) : Nat → Rat
+  | 0 => 0
+  | k + 1 => sumTo f k + f (k + 1)
+
+private theorem headContribution (h : Rat → Rat) (n c : Nat) (x : Rat) (xs : Front)
+    (hc : 1 ≤ c) (next : Nat) (hn : next = (xs.head?.map Prod.fst).getD (n + 1))
+    (ordered : c < next) (j : Nat) (hj : j ≤ n) :
+    sumTo (heightAt h ((c, x) :: xs)) j =
+      h x * ((min (j + 1) next - c : Nat) : Rat) + sumTo (heightAt h xs) j := by
+  induction j with
+  | zero =>
+    have : min 1 next - c = 0 := by omega
+    simp [sumTo, this, Rat.add_zero]
+  | succ j ih =>
+    rw [sumTo, sumTo, ih (by omega)]
+    by_cases active : c ≤ j + 1 ∧ j + 1 < next
+    · have width : min (j + 1 + 1) next - c = min (j + 1) next - c + 1 := by omega
+      have empty : bestAt (j + 1) xs = none := by
+        cases xs with
+        | nil => rfl
+        | cons p ps =>
+          simp at hn
+          simp [bestAt, show ¬ p.1 ≤ j + 1 by omega]
+      simp [width, heightAt, bestAt, active.1, empty, Rat.natCast_add, Rat.mul_add]
+      grind
+    · have width : min (j + 1 + 1) next - c = min (j + 1) next - c := by omega
+      have same : bestAt (j + 1) ((c,x) :: xs) = bestAt (j + 1) xs := by
+        cases xs with
+        | nil =>
+          simp at hn
+          simp [bestAt, show ¬ c ≤ j + 1 by omega]
+        | cons p ps =>
+          simp at hn
+          by_cases hp : p.1 ≤ j + 1
+          · have hc' : c ≤ j + 1 := by omega
+            simp [bestAt, hp, hc']
+          · simp [bestAt, hp, show ¬ c ≤ j + 1 by omega]
+      simp only [width, heightAt, same, Rat.add_assoc]
+
+private theorem fold_eq_sum (h : Rat → Rat) (n : Nat) (xs : Front) (valid : validFront n xs)
+    (acc : Rat) :
+    foldSteps (m := Id) (n + 1) (fun v x c next => v + h x * ((next - c : Nat) : Rat)) xs acc =
+      acc + sumTo (heightAt h xs) n := by
+  induction xs generalizing acc with
+  | nil =>
+    have zero : ∀ j, sumTo (heightAt h []) j = 0 := by
+      intro j
+      induction j with
+      | zero => rfl
+      | succ j ih => simp [sumTo, ih, heightAt, bestAt, Rat.add_zero]
+    rw [zero, Rat.add_zero]
     rfl
-  · simp only [hullArea]
-    rw [Rat.div_def]
-    exact Rat.mul_nonneg Rat.abs_nonneg (Rat.le_of_lt (Rat.inv_pos.mpr (by decide)))
+  | cons p xs ih =>
+    rcases p with ⟨c,x⟩
+    obtain ⟨bounds, order⟩ := valid
+    rw [List.pairwise_cons] at order
+    have hc := bounds (c,x) (by simp)
+    have tail : validFront n xs := ⟨fun a ha => bounds a (by simp [ha]), order.2⟩
+    let next := (xs.head?.map Prod.fst).getD (n + 1)
+    have interval : c < next ∧ next ≤ n + 1 := by
+      cases xs with
+      | nil => exact ⟨Nat.lt_succ_of_le hc.2, Nat.le_refl _⟩
+      | cons a as =>
+        exact ⟨(order.1 a (by simp)).1, Nat.le_succ_of_le (bounds a (by simp)).2⟩
+    change foldSteps (m := Id) (n + 1) _ xs (acc + h x * ((next - c : Nat) : Rat)) = _
+    rw [ih tail, headContribution h n c x xs hc.1 next rfl interval.1 n (Nat.le_refl _),
+      Nat.min_eq_right interval.2, Rat.add_assoc]
 
-private theorem foldEndpoint_mem (points xs : List Point) (current initial : Point)
-    (hi : initial ∈ points) (hx : ∀ x ∈ xs, x ∈ points) :
-    xs.foldl (fun endpoint candidate =>
-      if endpoint = current || isLeftOf candidate current endpoint then candidate else endpoint) initial ∈ points := by
-  induction xs generalizing initial with
-  | nil => exact hi
-  | cons x xs ih =>
-    apply ih
-    · dsimp
-      split
-      · exact hx x (by simp)
-      · exact hi
-    · intro y hy; exact hx y (by simp [hy])
+/-- The widths telescope to one contribution per affordable complexity, including n. -/
+theorem exactVolume_eq_sum (h : Rat → Rat) (n : Nat) (xs : Front) (valid : validFront n xs) :
+    exactVolume h n xs = sumTo (heightAt h xs) n := by
+  exact (fold_eq_sum h n xs valid 0).trans (Rat.zero_add _)
 
-private theorem hullEndpoint_mem (points : List Point) (current initial : Point)
-    (h : initial ∈ points) : hullEndpoint points current initial ∈ points :=
-  foldEndpoint_mem points points current initial h (fun _ hx => hx)
+/-- No equation ranks below any finite loss. -/
+def improves (old new : Option Rat) : Prop :=
+  match old, new with
+  | none, some _ => True
+  | some x, some y => y < x
+  | _, _ => False
 
-def hullVerticesInput : Prop := ∀ points first start current hull,
-  first ∈ points → current ∈ points → HullRun points first start current hull →
-  ∀ vertex ∈ hull, vertex ∈ points
+private theorem sum_order (f g : Nat → Rat) (n : Nat)
+    (hle : ∀ k, 1 ≤ k → k ≤ n → f k ≤ g k) :
+    sumTo f n ≤ sumTo g n ∧
+      ((∃ k, 1 ≤ k ∧ k ≤ n ∧ f k < g k) → sumTo f n < sumTo g n) := by
+  induction n with
+  | zero =>
+    refine ⟨Rat.le_refl, ?_⟩
+    rintro ⟨k,hk,hn,_⟩
+    omega
+  | succ n ih =>
+    obtain ⟨weak, strict⟩ := ih (fun k hk hn => hle k hk (by omega))
+    have last := hle (n+1) (by omega) (by omega)
+    rw [sumTo, sumTo]
+    constructor
+    · grind
+    · rintro ⟨k,hk,hn,lt⟩
+      by_cases he : k = n+1
+      · subst k
+        grind
+      · have := strict ⟨k,hk,by omega,lt⟩
+        grind
 
-theorem hullVerticesInput_holds : hullVerticesInput := by
-  intro points first start current hull hf hc run
-  induction run with
-  | close c h => simpa using hc
-  | next c endpoint rest h ne tail ih =>
-    have he : endpoint ∈ points := h ▸ hullEndpoint_mem points c first hf
-    intro vertex hv
-    simp only [List.mem_cons] at hv
-    rcases hv with rfl | hv
-    · exact hc
-    · exact ih he vertex hv
-example : ((0,0) : Point) ∈ ([(0,0)] : List Point) ∧
-    HullRun [(0,0)] (0,0) (0,0) (0,0) [(0,0)] := by
-  exact ⟨by simp, .close _ (by decide)⟩
+/-- Exact arithmetic only. Both fronts use the same positive, strictly decreasing
+height; the claim does not cover Float64 rounding, overflow, or nonfinite inputs. -/
+def volumeMonotone : Prop := ∀ (h : Rat → Rat) (n : Nat) (old new : Front),
+  (∀ x, 0 < h x) → (∀ x y, x < y → h y < h x) →
+  validFront n old → validFront n new →
+  (∀ k, 1 ≤ k → k ≤ n → bestAt k old = bestAt k new ∨ improves (bestAt k old) (bestAt k new)) →
+  exactVolume h n old ≤ exactVolume h n new ∧
+    ((∃ k, 1 ≤ k ∧ k ≤ n ∧ improves (bestAt k old) (bestAt k new)) →
+      exactVolume h n old < exactVolume h n new)
 
-def volumeEmptyAndShape : Prop :=
-  (∀ sizes maxsize linear p logLoss logSize eps minimum maximum geometry,
-    paretoVolume [] sizes maxsize linear p logLoss logSize eps minimum maximum geometry =
-      (.ok (.fin 0), [])) ∧
-  ∀ losses sizes maxsize linear p logLoss logSize eps minimum maximum geometry x y largest,
-    losses ≠ [] → losses.length = sizes.length →
-    (if linear then .ok losses else losses.mapM (fun l => logLoss (p.round (l + eps)))) = .ok y →
-    sizes.mapM logSize = .ok x → logSize (maxsize + 1) = .ok largest →
-    let expected := x.zip y ++
-      [(largest,minimum y), (maximum (x ++ [largest]),maximum (y ++ [minimum y]))]
-    (paretoVolume losses sizes maxsize linear p logLoss logSize eps minimum maximum geometry).2 =
-      [expected]
+theorem volumeMonotone_holds : volumeMonotone := by
+  intro h n old new pos dec vo vn better
+  rw [exactVolume_eq_sum h n old vo, exactVolume_eq_sum h n new vn]
+  have strict (k : Nat) (hi : improves (bestAt k old) (bestAt k new)) :
+      heightAt h old k < heightAt h new k := by
+    unfold heightAt
+    cases ho : bestAt k old <;> cases hn : bestAt k new <;>
+      simp [ho, hn, improves] at hi ⊢
+    · exact pos _
+    · exact dec _ _ hi
+  have weak (k : Nat) (hk : 1 ≤ k) (hn : k ≤ n) : heightAt h old k ≤ heightAt h new k := by
+    rcases better k hk hn with eq | hi
+    · unfold heightAt
+      rw [eq]
+      exact Rat.le_refl
+    · exact Rat.le_of_lt (strict k hi)
+  obtain ⟨le,lt⟩ := sum_order _ _ n weak
+  refine ⟨le, ?_⟩
+  rintro ⟨k,hk,hn,hi⟩
+  exact lt ⟨k,hk,hn,strict k hi⟩
+
+private def exampleHeight (x : Rat) : Rat := if x < 0 then 1 - x else 1 / (1 + x)
+
+example : exactVolume exampleHeight 3 [(2,1)] < exactVolume exampleHeight 3 [(1,1),(3,0)] := by
+  have pos : ∀ x, 0 < exampleHeight x := by
+    intro x
+    unfold exampleHeight
+    split
+    · grind
+    · rw [Rat.lt_div_iff (by grind)]
+      grind
+  have dec : ∀ x y, x < y → exampleHeight y < exampleHeight x := by
+    intro x y lt
+    unfold exampleHeight
+    split <;> split
+    · grind
+    · grind
+    · rw [Rat.div_lt_iff (by grind)]
+      have := Rat.mul_lt_mul_of_pos_right (show 1 < 1 - x by grind) (show 0 < 1 + y by grind)
+      grind
+    · rw [Rat.div_lt_iff (by grind)]
+      have hp : 0 < 1 / (1 + x) := by rw [Rat.lt_div_iff (by grind)]; grind
+      have hm := Rat.mul_lt_mul_of_pos_left (show 1 + x < 1 + y by grind) hp
+      rwa [Rat.div_mul_cancel (by grind)] at hm
+  have better : ∀ k, 1 ≤ k → k ≤ 3 →
+      bestAt k [(2,1)] = bestAt k [(1,1),(3,0)] ∨
+      improves (bestAt k [(2,1)]) (bestAt k [(1,1),(3,0)]) := by
+    intro k lo hi
+    have : k = 1 ∨ k = 2 ∨ k = 3 := by omega
+    rcases this with rfl | rfl | rfl <;> simp +decide [bestAt, improves]
+  exact (volumeMonotone_holds exampleHeight 3 [(2,1)] [(1,1),(3,0)] pos dec
+    (by simp [validFront]) (by simp [validFront]; decide) better).2
+      ⟨3, by simp +decide [bestAt, improves]⟩
 
 end SymReg.Infra

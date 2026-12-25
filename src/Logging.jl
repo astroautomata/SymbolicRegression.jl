@@ -142,7 +142,11 @@ function _log_scalars(;
     out["summaries"] = Dict([
         "min_loss" => length(dominating) > 0 ? dominating[end].loss : L(Inf),
         "pareto_volume" => pareto_volume(
-            losses, complexities, options.maxsize, options.loss_scale == :linear
+            losses,
+            complexities,
+            options.maxsize,
+            dataset.baseline_loss,
+            options.loss_scale == :linear,
         ),
     ])
 
@@ -161,64 +165,55 @@ function _log_scalars(;
     return out
 end
 
+"""
+    pareto_volume(losses, complexities, maxsize, baseline_loss, use_linear_scaling)
+
+Area between the Pareto front and the baseline loss, up to `maxsize`.
+
+The front is a step function: at each complexity it takes the best loss found at
+that complexity or below. `losses` and `complexities` list its steps, in order of
+increasing complexity. The height of a step is always positive and increases as its
+loss decreases, and `baseline_loss` is fixed during a search. Therefore the volume
+increases whenever the front improves, at any complexity.
+"""
 function pareto_volume(
-    losses::AbstractVector{L}, complexities, maxsize::Int, use_linear_scaling::Bool
+    losses::AbstractVector{L},
+    complexities,
+    maxsize::Int,
+    baseline_loss::L,
+    use_linear_scaling::Bool,
 ) where {L}
-    if length(losses) == 0
-        return 0.0
-    end
-
-    y = use_linear_scaling ? copy(losses) : @.(log10(losses + eps(L)))
-    x = @. log10(complexities)
-
-    # Add a point equal to the best loss and largest possible complexity, + 1
-    push!(y, minimum(y))
-    push!(x, log10(maxsize + 1))
-
-    # Add a point to connect things:
-    push!(y, maximum(y))
-    push!(x, maximum(x))
-
-    xy = cat(x, y; dims=2)
-    hull = convex_hull(xy)
-    return Float64(convex_hull_area(hull))
-end
-
-"""Uses gift wrapping algorithm to create a convex hull."""
-function convex_hull(xy)
-    @assert size(xy, 2) == 2
-    cur_point = xy[sortperm(xy[:, 1])[1], :]
-    hull = typeof(cur_point)[]
-    while true
-        push!(hull, cur_point)
-        end_point = xy[1, :]
-        for candidate_point in eachrow(xy)
-            if end_point == cur_point || isleftof(candidate_point, (cur_point, end_point))
-                end_point = candidate_point
-            end
+    volume = 0.0
+    for i in eachindex(losses, complexities)
+        next_complexity = i == lastindex(losses) ? maxsize + 1 : complexities[i + 1]
+        height = if use_linear_scaling
+            linear_height(losses[i], baseline_loss)
+        else
+            log_height(losses[i], baseline_loss)
         end
-        cur_point = end_point
-        if end_point == hull[1]
-            break
-        end
+        volume += height * (next_complexity - complexities[i])
     end
-    return hull
+    return volume
 end
 
-function isleftof(point, line)
-    (start_point, end_point) = line
-    return (end_point[1] - start_point[1]) * (point[2] - start_point[2]) -
-           (end_point[2] - start_point[2]) * (point[1] - start_point[1]) > 0
+"""
+Approximately `log10(baseline_loss / loss)` for losses below the baseline, and
+approaches zero for losses above it. The `eps` keeps a perfect fit finite.
+"""
+function log_height(loss::L, baseline_loss::L) where {L}
+    reference = baseline_loss > 0 ? Float64(baseline_loss) : 1.0
+    return log1p(inv(loss / reference + eps(L))) / log(10)
 end
 
-"""Computes the area within a convex hull."""
-function convex_hull_area(hull)
-    area = 0.0
-    for i in eachindex(hull)
-        j = i == lastindex(hull) ? firstindex(hull) : nextind(hull, i)
-        area += (hull[i][1] * hull[j][2] - hull[j][1] * hull[i][2])
-    end
-    return abs(area) / 2
+"""
+Approximately `baseline_loss - loss` for losses below the baseline, and approaches
+zero for losses above it.
+"""
+function linear_height(loss, baseline_loss)
+    gain = Float64(baseline_loss) - Float64(loss)
+    h = hypot(gain, 1.0)
+    # Both branches equal `(gain + h) / 2`; the second avoids cancellation.
+    return gain > 0 ? (gain + h) / 2 : inv(2 * (h - gain))
 end
 
 end
