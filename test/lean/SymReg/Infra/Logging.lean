@@ -155,7 +155,8 @@ theorem loggerForwarding_holds : loggerForwarding := by
 
 example : (0 : Int) < 1 ∧ (0 : Int) ≤ 0 ∧ ([1] : List Int).all (· == 0) = false := by decide
 
-/-- Numeric services for src/Logging.jl:203-217. `epsilon` is eps(L). -/
+/-- Numeric services for src/Logging.jl:203-219. `epsilon` is eps(L). Heights are
+modeled for loss types that promote to Float64; wider types keep their own precision. -/
 structure HeightServices where
   epsilon : JF
   log1p : JF → Jl JF

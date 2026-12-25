@@ -193,7 +193,7 @@ function pareto_volume(
         end
         volume += height * (next_complexity - complexities[i])
     end
-    return volume
+    return Float64(volume)
 end
 
 """
@@ -201,7 +201,7 @@ Approximately `log10(baseline_loss / loss)` for losses below the baseline, and
 approaches zero for losses above it. The `eps` keeps a perfect fit finite.
 """
 function log_height(loss::L, baseline_loss::L) where {L}
-    reference = baseline_loss > 0 ? Float64(baseline_loss) : 1.0
+    reference = baseline_loss > 0 ? float_at_least_64(baseline_loss) : 1.0
     return log1p(inv(loss / reference + eps(L))) / log(10)
 end
 
@@ -210,10 +210,12 @@ Approximately `baseline_loss - loss` for losses below the baseline, and approach
 zero for losses above it.
 """
 function linear_height(loss, baseline_loss)
-    gain = Float64(baseline_loss) - Float64(loss)
+    gain = float_at_least_64(baseline_loss) - float_at_least_64(loss)
     h = hypot(gain, 1.0)
     # Both branches equal `(gain + h) / 2`; the second avoids cancellation.
     return gain > 0 ? (gain + h) / 2 : inv(2 * (h - gain))
 end
+
+float_at_least_64(x::L) where {L} = convert(promote_type(L, Float64), x)
 
 end

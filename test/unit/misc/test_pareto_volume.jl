@@ -90,6 +90,11 @@ end
     # Perfect fits and a zero baseline stay finite
     @test isfinite(pareto_volume([0.0], [1], 10, 9.0, false))
     @test isfinite(pareto_volume([0.0], [1], 10, 0.0, false))
+    # Baselines outside the range of Float64
+    for baseline in (big"1e-400", big"1e400")
+        @test pareto_volume([baseline / 9], [1], 10, baseline, false) ≈ 10
+        @test isfinite(pareto_volume([big"0.0"], [1], 10, baseline, false))
+    end
     # Far below the baseline, linear heights approach baseline - loss
     @test pareto_volume([-1e6], [1], 9, 0.0, true) ≈ 9e6
 end
