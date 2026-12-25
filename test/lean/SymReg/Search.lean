@@ -248,18 +248,6 @@ def entries : List Entry := [
     statement := "An eligible poll drains its successful read prefix and requests stop exactly if already latched or a consumed byte matches. A throttled or disabled check leaves the descriptor unchanged; a final drain consumes the readable prefix without changing the latch or timestamp."
     preconditions := "OS poll/read outcomes supplied to the model; descriptor within platform representation."
     status := .proven, prop := ``external_conditions, thm := some ``external_conditions_holds },
-  { id := "search-monitor-capacity", juliaFile := "src/SearchUtils.jl", juliaFns := ["ResourceMonitor", "record_channel_state!"]
-    statement := "Recording one readiness sample retains the newest entries up to capacity, in their original order."
-    preconditions := "History already fits max_recordings; nonnegative capacity."
-    status := .proven, prop := ``monitor_capacity, thm := some ``monitor_capacity_holds },
-  { id := "search-monitor-startup", juliaFile := "src/SearchUtils.jl", juliaFns := ["estimate_work_fraction"]
-    statement := "Work fraction is zero through the reporting threshold and is one immediately past it when the one-sample trailing window is ready."
-    preconditions := "The positive reporting case uses window_size=1."
-    status := .proven, prop := ``monitor_startup, thm := some ``monitor_startup_holds },
-  { id := "search-monitor-window", juliaFile := "src/SearchUtils.jl", juliaFns := ["estimate_work_fraction", "get_load_string"]
-    statement := "After startup the work fraction is the Float64 mean of the history's trailing window, counting only true samples."
-    preconditions := "The window fits the history."
-    status := .proven, prop := ``monitor_window, thm := some ``monitor_window_holds },
   { id := "search-progress", juliaFile := "src/SearchUtils.jl", juliaFns := ["update_progress_bar!", "print_search_state"]
     statement := "With zero remaining cycles and positive population count, reported completed iterations equal niterations*number_of_outputs."
     preconditions := "Positive population count; nonnegative nonoverflowing counters; terminal rendering external."
@@ -293,6 +281,14 @@ def entries : List Entry := [
     preconditions := "No conflicting supplied options; date formatting and random run-id suffix are external inputs."
     status := .todo, prop := ``runtime_conditions
     notes := "Needs environment timeout parsing and the explicit-ID branch bypassing timestamp and RNG services." },
+  { id := "search-event-channel", juliaFile := "src/SymbolicRegression.jl", juliaFns := ["_main_search_loop!", "_start_done_listener"]
+    statement := "The event-driven done_ch completion channel stays bounded by populations*nout, its capacity, so a listener's post never blocks; it preserves cycle budget, receipt uniqueness, and one-in-flight balance on healthy completions, and propagates failed-task events."
+    preconditions := "Each running listener posts at most once per launch for a population index in 0..populations-1."
+    status := .proven, prop := ``event_channel_sound, thm := some ``event_channel_sound_holds },
+  { id := "search-single-copy-handoff", juliaFile := "src/SymbolicRegression.jl", juliaFns := ["_main_search_loop!"]
+    statement := "Saving saved_pop = copy(cur_pop) for last_pops and best_sub_pops while passing cur_pop directly as in_pop leaves zero shared member identities between the worker input and either saved population."
+    preconditions := "copy allocates fresh member identities disjoint from cur_pop, and best_sub_pop selects a subset of saved_pop's members."
+    status := .proven, prop := ``single_copy_handoff, thm := some ``single_copy_handoff_holds },
   { id := "search-frontier-cache", juliaFile := "src/SearchUtils.jl", juliaFns := ["FrontierSaveState", "save_frontier_if_changed!", "logging_callback!"]
     statement := "Saving the same frontier twice never writes it again; identity, cost, loss or complexity changes invalidate the cache."
     preconditions := "Successful CSV write; entry comparison models isequal, including NaN; logging remains an arbitrary extension callback."

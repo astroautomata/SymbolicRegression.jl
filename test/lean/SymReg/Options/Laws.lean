@@ -234,7 +234,7 @@ theorem directoryResolution_holds : directoryResolution := by
   intro directory testing tmp
   cases tmp <;> simp [resolveDirectory, Except.map]
 
--- Source: src/SearchUtils.jl:914-925
+-- Source: src/SearchUtils.jl:858-869
 -- output_directory = joinpath(something(options.output_directory, "outputs"), ropt.run_id)
 -- Model ordinary relative run IDs as one path component and leave filesystem effects out.
 def runDirectoryComponents (base : Option String) (runId : String) : String × String :=

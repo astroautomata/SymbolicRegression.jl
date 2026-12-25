@@ -104,7 +104,7 @@ theorem state_hall_roundtrip_holds : state_hall_roundtrip := by
   change 1 = 4 at hh
   omega
 
-/-- Two identical CSV writes, `src/SearchUtils.jl:945-959`. -/
+/-- Two identical CSV writes, `src/SearchUtils.jl:889-903`. -/
 def saveWrites (outputs j : Nat) (csv : String) : List (String × String) :=
   (saveFileNames outputs j).map (fun name => (name, csv))
 
