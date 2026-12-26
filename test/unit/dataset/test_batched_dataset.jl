@@ -14,7 +14,9 @@
     batched = batch(dataset, batch_size)
     @test batched isa SubDataset
     @test size(batched.X, 2) == batch_size
-    @test batched.X isa SubArray
+    @test batched.X isa Matrix
+    indices = [5, 2, 5]
+    @test batch(dataset, indices).X == X[:, indices]
     @test length(batched.y) == batch_size
     @test length(batched.weights) == batch_size
     @test batched.n == batch_size

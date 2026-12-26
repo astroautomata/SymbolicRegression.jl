@@ -82,21 +82,28 @@ mutable struct BasicDataset{
 end
 
 """
-    SubDataset{T<:DATA_TYPE,L<:LOSS_TYPE,D<:BasicDataset{T,L},I<:AbstractVector{Int}} <: Dataset{T,L}
+    SubDataset{T<:DATA_TYPE,L<:LOSS_TYPE,D<:BasicDataset{T,L},I<:AbstractVector{Int},AX<:AbstractMatrix{T}} <: Dataset{T,L}
 
 A dataset type that represents a batch of data from a BasicDataset. Calls to `.X`, `.y`,
-`.weights`, etc. will return the batched versions of these.
+`.weights`, etc. will return the batched versions of these. `.X` is a contiguous copy, so
+that evaluating many expressions on one batch does not look up `_indices` each time.
 """
-struct SubDataset{T<:DATA_TYPE,L<:LOSS_TYPE,D<:BasicDataset{T,L},I<:AbstractVector{Int}} <:
-       Dataset{T,L}
+struct SubDataset{
+    T<:DATA_TYPE,
+    L<:LOSS_TYPE,
+    D<:BasicDataset{T,L},
+    I<:AbstractVector{Int},
+    AX<:AbstractMatrix{T},
+} <: Dataset{T,L}
     _dataset::D
     _indices::I
+    _X::AX
 end
 @inline get_full_dataset(d::SubDataset) = getfield(d, :_dataset)
 @inline get_indices(d::SubDataset) = getfield(d, :_indices)
 @inline function Base.getproperty(d::SubDataset, prop::Symbol)
     if prop == :X
-        return view(get_full_dataset(d).X, :, get_indices(d))
+        return getfield(d, :_X)
     elseif prop == :y
         y = get_full_dataset(d).y
         return isnothing(y) ? y : view(y, get_indices(d))
@@ -305,7 +312,8 @@ Create a batched dataset by randomly sampling from the original dataset.
 - `batch_size::Int`: The size of the batch to create
 """
 function batch(dataset::BasicDataset{T,L}, indices::AbstractVector{Int}) where {T,L}
-    return SubDataset{T,L,typeof(dataset),typeof(indices)}(dataset, indices)
+    X = dataset.X[:, indices]
+    return SubDataset{T,L,typeof(dataset),typeof(indices),typeof(X)}(dataset, indices, X)
 end
 function batch(rng::AbstractRNG, dataset::BasicDataset{T,L}, batch_size::Int) where {T,L}
     return batch(dataset, rand(rng, 1:(dataset.n), batch_size))

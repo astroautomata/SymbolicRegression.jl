@@ -359,7 +359,8 @@ def propertyNames (fullNames : SymReg.Loss.Basic → List String)
 -- Source: src/Dataset.jl:307-309
 /-
 function batch(dataset::BasicDataset{T,L}, indices::AbstractVector{Int}) where {T,L}
-    return SubDataset{T,L,typeof(dataset),typeof(indices)}(dataset, indices)
+    X = dataset.X[:, indices]
+    return SubDataset{T,L,typeof(dataset),typeof(indices),typeof(X)}(dataset, indices, X)
 end
 -/
 def batch (d : SymReg.Loss.Basic) (indices : List Int) : BatchView := ⟨d, some indices⟩

@@ -1,6 +1,6 @@
 using SymbolicRegression
 using SymbolicRegression: Dataset, PopMember, Node
-using SymbolicRegression.CoreModule: SubDataset
+using SymbolicRegression.CoreModule: batch
 using SymbolicRegression.ConstantOptimizationModule: _optimize_constants
 using Random: MersenneTwister
 
@@ -49,7 +49,7 @@ end
 
 dataset = Dataset(reshape([1.0, 2.0, 3.0, 4.0], 1, :), zeros(4))
 full_ok = check_fraction(dataset, 1.0)
-batch_ok = check_fraction(SubDataset(dataset, [1, 2]), 0.5)
+batch_ok = check_fraction(batch(dataset, [1, 2]), 0.5)
 if full_ok && batch_ok
     println("REPRODUCED copt-eval-accounting")
 end
