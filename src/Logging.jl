@@ -166,10 +166,10 @@ function _log_scalars(;
 end
 
 """
-Area under the staircase formed by the Pareto front, for complexities up to `maxsize`.
+Area between the Pareto front and the baseline loss, for complexities up to `maxsize`.
 
-Step heights are positive and increase as the loss falls, so improving the front at
-any complexity increases the area.
+The height at each complexity is positive and increases as the best loss falls, so
+improving the front at any complexity increases the area.
 """
 function pareto_volume(
     losses::AbstractVector{L},
