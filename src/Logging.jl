@@ -146,7 +146,7 @@ function _log_scalars(;
             complexities,
             options.maxsize,
             dataset.baseline_loss,
-            options.loss_scale == :linear,
+            options.loss_scale,
         ),
     ])
 
@@ -166,56 +166,36 @@ function _log_scalars(;
 end
 
 """
-    pareto_volume(losses, complexities, maxsize, baseline_loss, use_linear_scaling)
+Area under the staircase formed by the Pareto front, for complexities up to `maxsize`.
 
-Area between the Pareto front and the baseline loss, up to `maxsize`.
-
-The front is a step function: at each complexity it takes the best loss found at
-that complexity or below. `losses` and `complexities` list its steps, in order of
-increasing complexity. The height of a step is always positive and increases as its
-loss decreases, and `baseline_loss` is fixed during a search. Therefore the volume
-increases whenever the front improves, at any complexity.
+Step heights are positive and increase as the loss falls, so improving the front at
+any complexity increases the area.
 """
 function pareto_volume(
     losses::AbstractVector{L},
     complexities,
     maxsize::Int,
     baseline_loss::L,
-    use_linear_scaling::Bool,
+    loss_scale::Symbol,
 ) where {L}
+    baseline = convert(promote_type(L, Float64), baseline_loss)
+    height = if loss_scale == :log
+        # Approximately log10(baseline / loss) below the baseline
+        reference = baseline > 0 ? baseline : one(baseline)
+        loss -> log1p(inv(loss / reference + eps(L))) / log(10)
+    elseif loss_scale == :linear
+        # Approximately baseline - loss below the baseline
+        loss -> exp(asinh(baseline - loss)) / 2
+    else
+        throw(ArgumentError("`loss_scale` must be `:log` or `:linear`, got `:$loss_scale`"))
+    end
+
     volume = 0.0
     for i in eachindex(losses, complexities)
-        next_complexity = i == lastindex(losses) ? maxsize + 1 : complexities[i + 1]
-        height = if use_linear_scaling
-            linear_height(losses[i], baseline_loss)
-        else
-            log_height(losses[i], baseline_loss)
-        end
-        volume += height * (next_complexity - complexities[i])
+        next_complexity = get(complexities, i + 1, maxsize + 1)
+        volume += height(losses[i]) * (next_complexity - complexities[i])
     end
     return Float64(volume)
 end
-
-"""
-Approximately `log10(baseline_loss / loss)` for losses below the baseline, and
-approaches zero for losses above it. The `eps` keeps a perfect fit finite.
-"""
-function log_height(loss::L, baseline_loss::L) where {L}
-    reference = baseline_loss > 0 ? float_at_least_64(baseline_loss) : 1.0
-    return log1p(inv(loss / reference + eps(L))) / log(10)
-end
-
-"""
-Approximately `baseline_loss - loss` for losses below the baseline, and approaches
-zero for losses above it.
-"""
-function linear_height(loss, baseline_loss)
-    gain = float_at_least_64(baseline_loss) - float_at_least_64(loss)
-    h = hypot(gain, 1.0)
-    # Both branches equal `(gain + h) / 2`; the second avoids cancellation.
-    return gain > 0 ? (gain + h) / 2 : inv(2 * (h - gain))
-end
-
-float_at_least_64(x::L) where {L} = convert(promote_type(L, Float64), x)
 
 end

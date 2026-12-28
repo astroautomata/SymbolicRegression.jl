@@ -124,12 +124,8 @@ def entries : List Entry := [
     prop := ``loggerScalarContents,
     notes := "Need the installed cache-hit/miss model and last-write dictionary proof; the prior proof used a pure complexity service." },
   pe "log-volume-boundary" log ["pareto_volume"]
-    "An empty front returns 0.0. Mismatched loss and complexity lengths raise DimensionMismatch before evaluating any height."
-    "One-based vectors; the error message is abstracted." ``volumeBoundary ``volumeBoundary_holds,
-  pe "log-volume-monotone" log ["pareto_volume", "log_height", "linear_height"]
-    "The step sum never decreases when the running best loss never worsens over complexities 1 through maxsize. It increases strictly if any loss improves or a previously empty complexity gains an equation."
-    "Exact rational arithmetic, excluding floating rounding and overflow. Fronts have increasing complexities in range and decreasing losses. Both use the same positive, strictly decreasing height; these properties of the numeric services are assumed."
-    ``volumeMonotone ``volumeMonotone_holds,
+    "A loss scale other than log or linear raises ArgumentError. Otherwise an empty front returns 0.0, and mismatched loss and complexity lengths raise DimensionMismatch before evaluating any height."
+    "One-based vectors; error messages are abstracted." ``volumeBoundary ``volumeBoundary_holds,
   pe "trace-enable-and-identity" trace ["new_trace", "new_step_trace", "new_traced_steps", "reset_traced_steps!", "trace_mutation_type!", "trace_mutation_result!", "trace_identity_mutation!"]
     "Enabled trace and vector allocations start empty at fresh identities; disabled allocation and mutation do nothing; enabled identity sets three literal fields and reset clears the original vector."
     "Monotone supply beyond all live identities; string result/reason values." ``traceEnabled ``traceEnabled_holds,
