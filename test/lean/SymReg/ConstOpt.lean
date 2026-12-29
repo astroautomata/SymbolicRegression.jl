@@ -8,7 +8,7 @@ import SymReg.ConstOpt.TemplateBridge
 import DynExpr.Registry.Types
 
 /-!
-Constant optimization at SR upstream/master daae84e5, `src/ConstantOptimization.jl`.
+Constant optimization, `src/ConstantOptimization.jl`.
 Optim, differentiation and integration hooks remain arbitrary callbacks. Expression
 storage can be DE's mutable heap; default scalar laws reuse Expressions/ParamStruct.
 Optimizer evaluation counts use rounded Float64 arithmetic through the JF model.
@@ -67,9 +67,9 @@ def entries : List Entry := [
     notes := "compatibilityEffects also follows each hook's mutation state and keeps the effects of the first exception." },
   { id := "copt-hook-dispatch", juliaFile := "src/ConstantOptimization.jl",
     juliaFns := ["get_optimizable_parameters", "set_optimizable_parameters!", "extract_optimizable_gradient"],
-    statement := "Plain Expression uses the scalar hooks, generic fallback uses compatibility hooks, and Composable and Template have their own get/set methods. Each receives the original objects and default gradient extraction ignores refs.",
-    preconditions := "Default methods only; integration overrides remain arbitrary.",
-    status := .todo, prop := ``hookDispatch, notes := "Bind the generic fallback, DE Expression specialization, SR Composable specialization and typed Template getter/setter to one selection model, forwarding template options and opaque refs." },
+    statement := "Expression, Composable and Template use the shadow's own scalar values for matching gradient types and ordinary gradient extraction otherwise. The generic fallback uses compatibility hooks.",
+    preconditions := "Default methods only; TemplateOptimizableRefs for templates. Integration overrides remain arbitrary.",
+    status := .todo, prop := ``hookDispatch, notes := "customExtraction separately shows that a more specific method receives the original gradient, expression and refs. The getter and setter model still needs template options and opaque refs." },
   { id := "copt-context-hook", juliaFile := "src/ConstantOptimization.jl",
     juliaFns := ["get_optimizable_parameters"],
     statement := "The owning-context fallback does not change the selected vector/reference object, even if the context changes.",
@@ -135,6 +135,11 @@ def entries : List Entry := [
     statement := "Constructing GradEvaluator without a backend leaves preparation and extra absent and the cache unchanged, even if preparation would throw.",
     preconditions := "None.",
     status := .proven, prop := ``noBackendNoPreparation, thm := some ``noBackendNoPreparation_holds },
+  { id := "copt-gradient-missing-enzyme", juliaFile := "src/ConstantOptimization.jl",
+    juliaFns := ["GradEvaluator"],
+    statement := "The base GradEvaluator constructor raises the Enzyme loading error before looking up or preparing a gradient and preserves the entire state.",
+    preconditions := "The backend is an AutoEnzyme and dispatch reaches the base constructor. Witness in Wrappers.lean.",
+    status := .proven, prop := ``gradientMissingEnzyme, thm := some ``gradientMissingEnzyme_holds },
   { id := "copt-gradient-value-request", juliaFile := "src/ConstantOptimization.jl",
     juliaFns := ["GradEvaluator"],
     statement := "The first value-request argument is ignored: changing it does not suppress value_and_gradient or alter the returned result.",
@@ -143,12 +148,12 @@ def entries : List Entry := [
   { id := "copt-gradient-no-buffer", juliaFile := "src/ConstantOptimization.jl",
     juliaFns := ["GradEvaluator"],
     statement := "A missing gradient destination still computes value_and_gradient, retains its value/state, and skips extraction.",
-    preconditions := "Setter and differentiation succeed; witnessed in Wrappers.lean.",
+    preconditions := "Setter and differentiation succeed.",
     status := .proven, prop := ``gradientNoBuffer, thm := some ``gradientNoBuffer_holds },
   { id := "copt-gradient-absent", juliaFile := "src/ConstantOptimization.jl",
     juliaFns := ["GradEvaluator"],
     statement := "A missing AD tree gradient leaves the caller's destination unchanged while returning the computed value and state.",
-    preconditions := "Setter and differentiation succeed with no tree gradient; witnessed in Wrappers.lean.",
+    preconditions := "Setter and differentiation succeed with no tree gradient.",
     status := .proven, prop := ``gradientAbsent, thm := some ``gradientAbsent_holds },
   { id := "copt-gradient-extraction", juliaFile := "src/ConstantOptimization.jl",
     juliaFns := ["GradEvaluator", "extract_optimizable_gradient"],
@@ -228,7 +233,7 @@ def entries : List Entry := [
     statement := "On a full dataset, the reported evaluations should count every objective loss call, including the baseline, when Optim's f_calls is accurate.",
     preconditions := "Full dataset; Optim f_calls equals its actual loss-call count; all calls return.",
     status := .refuted, prop := ``evalAccounting, thm := some ``evalAccounting_refuted,
-    notes := "The separate f(x0) baseline at line 210 is omitted from num_evals. Real NelderMead with two restarts makes 10 calls but reports 9; on a half-size batch it reports 4.5 instead of 5. Reproducer copt-eval-accounting.jl." },
+    notes := "The separate f(x0) baseline at line 211 is omitted from num_evals. Real NelderMead with two restarts makes 10 calls but reports 9; on a half-size batch it reports 4.5 instead of 5. Reproducer copt-eval-accounting.jl." },
   { id := "copt-public-parent-identity", juliaFile := "src/ConstantOptimization.jl",
     juliaFns := ["optimize_constants", "_optimize_constants", "_optimize_constants_inner"],
     statement := "A successful public optimization returns the same member allocation it was passed.",

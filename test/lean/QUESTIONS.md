@@ -632,14 +632,14 @@ Modelled: Reading A for the function itself. `copt-public-parent-identity` prove
 
 Modelled: the source's ordered mutable writes. `copt-parametric-roundtrip` proves Reading A's guarantee through DE's existing reference/parameter laws. `copt-scalar-alias-roundtrip` refutes Reading B: a shared constant starts with `[1,1]`; requesting `[2,3]` reads back `[3,3]`. The final accepted loss is reevaluated after these writes, so it follows the actual expression rather than assuming Optim's reported minimum matches its flat vector.
 
-## Q56. Preparation keys and the AutoEnzyme type test
+## Q56. Preparation cache keys
 
-`src/ConstantOptimization.jl:280-286,289-293` keys preparation by `hash((ctx, backend, typeof(example_tree)))`. It omits the tree value and uses the hash as the entire dictionary key. The friendly missing-Enzyme check tests the type parameter `AD isa AutoEnzyme`.
+`src/ConstantOptimization.jl:274-289` keys preparation by `hash((ctx, backend, typeof(example_tree)))`. It omits the tree value and uses the hash as the entire dictionary key.
 
-- Reading A: preparation is valid for every value of one concrete tree type, hash collisions may share preparations, and the backend's own error is acceptable when Enzyme is absent.
-- Reading B: preparations depend on tree structure or collision-resistant equality, and the missing-Enzyme test was meant to recognize the AutoEnzyme backend instance.
+- Reading A: preparation is valid for every value of one concrete tree type, and hash collisions may share preparations.
+- Reading B: preparations depend on tree structure or require an equality check to distinguish hash collisions.
 
-Modelled: the code as written. Cache keys use only context, backend and concrete tree type; a hit reuses the stored object. A Julia type object is not an AutoEnzyme instance, so the type-parameter test is false. Backend/preparation failures remain explicit throwing services. No theorem assumes that an arbitrary external differentiation preparation is valid for every cached expression.
+Modelled as written. If the Enzyme extension is absent, the generic `GradEvaluator` constructor rejects an `AutoEnzyme` instance before looking up the cache. Cache keys use only context, backend and concrete tree type. A hit reuses the stored object. No theorem assumes that an arbitrary external differentiation preparation is valid for every cached expression.
 
 ## Q57. Fresh scores and nonfinite accepted reevaluation
 
@@ -735,14 +735,14 @@ Modelled Reading A for the fully initialized gradient theorem. The mirror retain
 
 **Coverage boundaries and non-checkable code.**
 
-- Enzyme: models shadow preparation, exact zero/remake callback routing, output/adjoint seeds, loss selection, optional gradient buffer and returned tree-shadow component. External AD remains arbitrary. No theorem asserts that Enzyme computes derivatives correctly. Numeric scalar storage uses the shared JF model. The concrete TemplateOptimizableRefs failure uses actual built-in template optimizer references, rather than a deliberately incompatible user hook.
+- Enzyme: the constructor rejects unsupported modes before allocating the tree shadow. The callback enables runtime activity on the explicit reverse mode or the default `Reverse`. The model assumes `set_runtime_activity` preserves the other settings. The wrapper resets only the tree shadow, duplicates the tree and output, and treats the evaluator, dataset and options as constants. It uses the optimizer setter and, only with a gradient buffer, extracts using the shadow, original tree and original references. A length mismatch stops before broadcast. The template write model checks how the built-in setter unwraps the scalar references. External differentiation and allocation remain arbitrary.
 - Mooncake: models template and composable extraction, tree-first/parameter-second order, NoTangent assertions and zip behavior. External inner-gradient extraction remains arbitrary. The packing model covers numeric scalar coordinates; external custom scalar packing is not assigned an invented law.
 - SymbolicUtils: all eight overloads are represented. Tree and operator models reuse DynamicExpressions; complete keyword tuples are arbitrary values. Variables, operators and constants are preserved at the SR-to-dependency boundary. Any stronger converter correctness claim is explicitly conditional on an external inverse law.
 - JSON: json_write forwards the whole trace, not a chosen field list, with allownan=true. The file framing model proves append/write/newline behavior on successful file I/O and serializer-error propagation. It does not assert undocumented JSON serialization rules or claim file rollback after an I/O/serialization error. File open/close and device I/O semantics belong to Base.
 - Tables: all seven methods are covered. Columns/names/matrix/materializer services remain arbitrary; Symbol-convertible names retain order. The singleton Val(:Tables) argument is represented by Unit.
 - PythonCall: this extension implements no Python conversions. Lines 6-39 only request precompilation of conversion rules implemented in PythonCall; those signatures have no conversion result to formalize. The runtime function pysr_shaped_workload and its default operator order are modelled. Lines 65-70 run two fixed precompilation workloads under output redirection; these zero-input initialization effects are not registered as universally quantified conversion properties. No PythonCall dependency is added.
 
-**Dependencies.** Enzyme is added to repro/Project.toml solely for the real ext-enzyme-optimizable-hooks refutation. No Mooncake, SymbolicUtils, JSON, Tables or PythonCall dependency is needed for refutations.
+**Dependencies.** The extension properties require no Julia reproducer dependencies.
 
 ## Q65. Gamma pole handling and library exceptions
 

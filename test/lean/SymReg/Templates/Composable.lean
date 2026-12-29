@@ -4,7 +4,7 @@ import DynExpr.NodeUtils.Values
 import SymReg.Templates.Structure
 
 /-!
-`ValidVector` arithmetic and `ComposableExpression` calls, `src/ComposableExpression.jl:155-419`.
+`ValidVector` arithmetic and `ComposableExpression` calls, `src/ComposableExpression.jl:156-420`.
 A composable expression is DE's `Expression` wrapper (`DynExpr.Expressions.Expression` with
 `Settings`); its evaluation is DE's `eval_tree_array(::AbstractExpression, ...)` forwarding
 (`DynExpr.Expressions.forwardEval`), parametrised by the tree evaluator.
@@ -13,25 +13,25 @@ A composable expression is DE's `Expression` wrapper (`DynExpr.Expressions.Expre
 namespace SymReg.Templates
 open DynExpr DynExpr.Expressions
 
-/-- `ValidVector`, `src/ComposableExpression.jl:174-178`. -/
+/-- `ValidVector`, `src/ComposableExpression.jl:175-179`. -/
 structure VV (T : Type) where
   x : List T
   valid : Bool
   deriving DecidableEq, Repr
 
 /-- An operand of the overloaded operators and calls: a `ValidVector` or a `Number`
-(`src/ComposableExpression.jl:211-213,380-412`). -/
+(`src/ComposableExpression.jl:212-214,381-413`). -/
 inductive Arg (T : Type) where
   | vv (v : VV T)
   | num (a : T)
 
-/-- `_is_valid`, `src/ComposableExpression.jl:315-316`. -/
+/-- `_is_valid`, `src/ComposableExpression.jl:316-317`. -/
 def Arg.isValid {T : Type} : Arg T → Bool
   | .vv v => v.valid
   | .num _ => true
 
 /-- The first `ValidVector` operand (`something(map(xi -> xi isa ValidVector ? xi : nothing, x)...)`,
-`src/ComposableExpression.jl:299-301`). -/
+`src/ComposableExpression.jl:300-302`). -/
 def firstVV {T : Type} : List (Arg T) → Option (VV T)
   | [] => none
   | .vv v :: _ => some v
@@ -53,14 +53,14 @@ def argAt {T : Type} [Inhabited T] : Arg T → Nat → T
   | .vv v, j => if v.x.length = 1 then v.x[0]! else v.x[j]!
   | .num a, _ => a
 
-/-- `safe_op.(vx...)`, `src/ComposableExpression.jl:276-280`; the (safe) operator is arbitrary. -/
+/-- `safe_op.(vx...)`, `src/ComposableExpression.jl:277-281`; the (safe) operator is arbitrary. -/
 def broadcastOp {T : Type} [Inhabited T] (f : List T → T) (args : List (Arg T)) : Jl (List T) :=
   match bcastLen args with
   | none => .error (.errorException "DimensionMismatch")
   | some n => .ok ((List.range n).map fun j => f (args.map (argAt · j)))
 
 /-- `apply_operator` with `_apply_operator`, `_apply_operator_values` and `_match_eltype`,
-`src/ComposableExpression.jl:276-327`, for `JF` data (`_match_eltype` is the identity when the
+`src/ComposableExpression.jl:277-328`, for `JF` data (`_match_eltype` is the identity when the
 element type is unchanged). Validity of the result is DE's `is_valid_array`. -/
 def applyOp (f : List JF → JF) (args : List (Arg JF)) : Jl (VV JF) :=
   if args.all Arg.isValid then do
@@ -71,12 +71,12 @@ def applyOp (f : List JF → JF) (args : List (Arg JF)) : Jl (VV JF) :=
     | none => .error (.argumentError "No value arguments present")
 
 /-- Operands of an overloaded operator, including plain `AbstractVector`s, which the
-`ValidVector` methods reject (`src/ComposableExpression.jl:387-393`). -/
+`ValidVector` methods reject (`src/ComposableExpression.jl:392-393`). -/
 inductive Operand (T : Type) where
   | arg (a : Arg T)
   | plain (xs : List T)
 
-/-- The binary operator methods of `src/ComposableExpression.jl:380-394`. -/
+/-- The binary operator methods of `src/ComposableExpression.jl:381-395`. -/
 def binaryOp (f : List JF → JF) : Operand JF → Operand JF → Jl (VV JF)
   | .arg (.vv a), .arg b => applyOp f [.vv a, b]
   | .arg (.num y), .arg (.vv b) => applyOp f [.num y, .vv b]
@@ -84,7 +84,7 @@ def binaryOp (f : List JF → JF) : Operand JF → Operand JF → Jl (VV JF)
   | .plain _, .arg (.vv _) => .error (.errorException "ValidVectorMixError")
   | _, _ => .error (.methodError "no method")
 
-/-- The array accessors overloaded on `ValidVector`, `src/ComposableExpression.jl:415-419`. -/
+/-- The array accessors overloaded on `ValidVector`, `src/ComposableExpression.jl:416-420`. -/
 inductive VVAccess where
   | length | push | getindex | size | append | setindex
 
@@ -99,7 +99,7 @@ def evalCE (treeEval : Tree JF → JMat JF → OpEnum JF → Jl (List JF × Bool
   forwardEval treeEval ex X ex.metadata.typed none
 
 /-- `(ex::AbstractComposableExpression)(x::Union{ValidVector,Number}, ...)`,
-`src/ComposableExpression.jl:211-240`: numbers are filled to the first `ValidVector`'s length;
+`src/ComposableExpression.jl:212-241`: numbers are filled to the first `ValidVector`'s length;
 with any invalid operand the result is the first operand's data, marked invalid, and nothing is
 evaluated; otherwise the operands are stacked as the rows of the input matrix. -/
 def callMixed (treeEval : Tree JF → JMat JF → OpEnum JF → Jl (List JF × Bool))
@@ -118,14 +118,14 @@ def callMixed (treeEval : Tree JF → JMat JF → OpEnum JF → Jl (List JF × B
       | v :: _ => .ok ⟨v.x, false⟩
       | [] => .error (.argumentError "collection must be non-empty")
 
-/-- Vector call, `src/ComposableExpression.jl:186-202`: invalid results are returned as
+/-- Vector call, `src/ComposableExpression.jl:187-203`: invalid results are returned as
 `x .* NaN`. -/
 def callVectors (treeEval : Tree JF → JMat JF → OpEnum JF → Jl (List JF × Bool))
     (ex : Expression JF (Settings JF)) (xs : List (List JF)) : Jl (List JF) := do
   let r ← callMixed treeEval ex (xs.map fun x => .vv ⟨x, true⟩)
   if r.valid then pure r.x else pure (r.x.map fun v => JF.mul v .nan)
 
-/-- Scalar call, `src/ComposableExpression.jl:203-209`: one-sample `ValidVector`s and
+/-- Scalar call, `src/ComposableExpression.jl:205-210`: one-sample `ValidVector`s and
 `only(_get_value(...))`. -/
 def callNumbers (treeEval : Tree JF → JMat JF → OpEnum JF → Jl (List JF × Bool))
     (ex : Expression JF (Settings JF)) (xs : List JF) : Jl JF := do
@@ -134,7 +134,7 @@ def callNumbers (treeEval : Tree JF → JMat JF → OpEnum JF → Jl (List JF ×
   | [y] => pure y
   | _ => .error (.argumentError "Collection must contain exactly one element")
 
-/-- Zero-argument call, `src/ComposableExpression.jl:241-251`, on a `0×1` matrix with the
+/-- Zero-argument call, `src/ComposableExpression.jl:242-252`, on a `0×1` matrix with the
 default evaluation context. -/
 def callZero (treeEval : Tree JF → JMat JF → OpEnum JF → Jl (List JF × Bool))
     (ex : Expression JF (Settings JF)) : Jl JF := do
@@ -144,7 +144,7 @@ def callZero (treeEval : Tree JF → JMat JF → OpEnum JF → Jl (List JF × Bo
   | _ => .error (.argumentError "Collection must contain exactly one element")
 
 mutual
-/-- Composition `f(g1, g2, ...)`, `src/ComposableExpression.jl:253-269`. `copy` of a plain
+/-- Composition `f(g1, g2, ...)`, `src/ComposableExpression.jl:254-270`. `copy` of a plain
 `Node` breaks sharing, so every copied leaf is a distinct object; `foreach` tests
 `degree == 0` before calling the closure (DE `src/base.jl` `call_mapreducer`) and so does not
 descend into a replaced leaf; `set_node!` installs a fresh copy of the argument tree. Feature
@@ -162,7 +162,7 @@ def composeL {T : Type} (xs : List (Tree T)) : List (Tree T) → Jl (List (Tree 
   | c :: cs => do pure ((← compose xs c) :: (← composeL xs cs))
 end
 
-/-- `with_contents(ex, tree)` keeps the outer expression's metadata (`src/ComposableExpression.jl:268`). -/
+/-- `with_contents(ex, tree)` keeps the outer expression's metadata (`src/ComposableExpression.jl:269`). -/
 def composeEx {T M : Type} (ex : Expression T M) (args : List (Expression T M)) : Jl (Expression T M) := do
   pure (with_contents ex (← compose (args.map get_contents) ex.tree))
 
@@ -592,13 +592,13 @@ def composableVariableNames {A : Type} (override : Option A) (metadata : Jl (Opt
   | some xs => .ok (some xs)
   | none => metadata
 
--- Source: src/ComposableExpression.jl:395-397
+-- Source: src/ComposableExpression.jl:396-398
 /-
 function Base.literal_pow(::typeof(^), x::ValidVector, ::Val{p}) where {p}
     return apply_operator(Fix{1}(Fix{3}(Base.literal_pow, Val(p)), ^), x)
 end
 -/
--- Source: src/ComposableExpression.jl:295-325. The inference result supplies
+-- Source: src/ComposableExpression.jl:296-328. The inference result supplies
 -- the inferred element type and the final Julia type assertion.
 def validLiteralPow (scalar : List JF → JF) (inferred : Option (Nat × (VV JF → Bool)))
     (sourceType : Nat) (convert : Nat → JF → Jl JF) (x : VV JF) : Jl (VV JF) :=

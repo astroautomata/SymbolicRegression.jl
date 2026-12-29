@@ -24,7 +24,7 @@ instance {S : Type} : Monad (Effect S) where
 @[simp] theorem effect_pure {S A : Type} (a : A) (s : S) :
     (pure a : Effect S A) s = (.ok a, s) := rfl
 
-/-- Scalar operations in `src/ConstantOptimization.jl:217-219`. The element type
+/-- Scalar operations in `src/ConstantOptimization.jl:218-220`. The element type
 of x0, including a real or complex scalar type, supplies these operations. -/
 structure ScalarOps (C : Type) where
   isZero : C → Bool
@@ -38,14 +38,14 @@ def jfOps (precision : SymReg.Loss.LossPrecision) : ScalarOps JF :=
   ⟨fun x => decide (x = .fin 0), .fin 1, .fin (1 / 2),
     fun a b => precision.round (JF.add a b), fun a b => precision.round (JF.mul a b)⟩
 
-/-- One coordinate of the restart initialization, `src/ConstantOptimization.jl:219`. -/
+/-- One coordinate of the restart initialization, `src/ConstantOptimization.jl:220`. -/
 def perturb {C : Type} (ops : ScalarOps C) (x noise : C) : C :=
   let zero := ops.isZero x
   let scaled := ops.mul x (ops.add ops.one (ops.mul ops.half noise))
   if zero then noise else scaled
 
 /-- `randn(rng, eltype(x0), size(x0)...)` has the original shape. The arbitrary
-noise stream supplies one scalar for each original coordinate, `src/ConstantOptimization.jl:215-220`. -/
+noise stream supplies one scalar for each original coordinate, `src/ConstantOptimization.jl:216-221`. -/
 def restartPoint {C : Type} (ops : ScalarOps C) (x0 : List C) (noise : Nat → C) : List C :=
   x0.zipIdx.map (fun (x, i) => perturb ops x (noise i))
 
@@ -59,15 +59,15 @@ inductive ObjectiveKind where
   | valueGradient
   deriving DecidableEq, Repr
 
-/-- Algorithm selection in `src/ConstantOptimization.jl:151-175`. -/
+/-- Algorithm selection in `src/ConstantOptimization.jl:152-176`. -/
 def selectAlgorithm (nconst : Nat) (isComplex : Bool) (configured : Algorithm) : Algorithm :=
   if nconst = 1 && !isComplex then .newton else configured
 
-/-- Objective dispatch in `_optimize_constants_inner`, `src/ConstantOptimization.jl:205-209`. -/
+/-- Objective dispatch in `_optimize_constants_inner`, `src/ConstantOptimization.jl:206-210`. -/
 def objectiveKind (algorithm : Algorithm) (backend : Option Nat) : ObjectiveKind :=
   if algorithm = .newton || backend.isNone then .value else .valueGradient
 
-/-- Successful wrapper effects, `src/ConstantOptimization.jl:210-237,262-304`.
+/-- Successful wrapper effects, `src/ConstantOptimization.jl:211-238,263-306`.
 Logs are proof instrumentation; optimizer-reported counters remain independent. -/
 inductive Call (C : Type) where
   | write (root : Nat) (values : List C)
@@ -120,7 +120,7 @@ structure ParameterHooks (C H R : Type) where
   get : Nat → H → Jl (List C × R)
   set : Nat → List C → R → H → Jl H
 
-/-- EvaluatorContext and Evaluator fields, `src/ConstantOptimization.jl:246-260`.
+/-- EvaluatorContext and Evaluator fields, `src/ConstantOptimization.jl:247-262`.
 The partially applied loss service holds the dataset and options fixed. -/
 structure Evaluator (C H R : Type) where
   tree : Nat
@@ -128,14 +128,14 @@ structure Evaluator (C H R : Type) where
   set : Nat → List C → R → Effect (EvalState C H) Unit
   loss : Nat → Bool → Effect (EvalState C H) JF
 
--- Source: src/ConstantOptimization.jl:263
+-- Source: src/ConstantOptimization.jl:264
 -- set_optimizable_parameters!(e.tree, x, e.refs)
 def writeParameters {C H R : Type} (e : Evaluator C H R) (x : List C) :
     Effect (EvalState C H) Unit := do
   modifyEffect fun s => {s with log := s.log ++ [.write e.tree x]}
   e.set e.tree x e.refs
 
--- Source: src/ConstantOptimization.jl:251-255
+-- Source: src/ConstantOptimization.jl:252-256
 -- function (c::EvaluatorContext)(tree; regularization=false)
 --     return eval_loss(
 --         tree, c.dataset, c.options; regularization, eval_context=c.eval_context
@@ -146,7 +146,7 @@ def callContext {C H R : Type} (e : Evaluator C H R) (regularization : Bool) :
   modifyEffect fun s => {s with log := s.log ++ [.loss e.tree regularization]}
   e.loss e.tree regularization
 
--- Source: src/ConstantOptimization.jl:262-265
+-- Source: src/ConstantOptimization.jl:263-266
 -- function (e::Evaluator)(x::AbstractVector; regularization=false)
 --     set_optimizable_parameters!(e.tree, x, e.refs)
 --     return e.ctx(e.tree; regularization)
@@ -156,7 +156,7 @@ def evaluate {C H R : Type} (e : Evaluator C H R) (regularization : Bool) (x : L
   writeParameters e x
   callContext e regularization
 
-/-- Context construction in `_optimize_constants`, `src/ConstantOptimization.jl:181-187`. -/
+/-- Context construction in `_optimize_constants`, `src/ConstantOptimization.jl:182-188`. -/
 def initialContext {S : Type} (backend : Option Nat)
     (create : Int → Effect S (Option SymReg.Loss.Context)) :
     Effect S (Option SymReg.Loss.Context) :=
@@ -169,6 +169,7 @@ structure PrepServices (S : Type) where
   treeType : Nat → S → Nat
   acceptsType : Nat → Nat → Nat → PrepObject → S → Bool
   prepare : Nat → Nat → Nat → Effect S PrepObject
+  isAutoEnzyme : Nat → Bool
 
 -- Source: src/Utils.jl:208-216
 -- function Base.getindex(cache::PerTaskCache{T}) where {T}
@@ -213,7 +214,7 @@ def stablePrep {S : Type} (svc : PrepServices S) (ctx backend tree dictionary ke
   if compatible then pure object
   else failEffect (.errorException "TypeError in stable_get!")
 
--- Source: src/ConstantOptimization.jl:280-287
+-- Source: src/ConstantOptimization.jl:282-289
 -- @unstable function _cached_prep(ctx, backend, example_tree)
 --     # We avoid hashing on the tree _value_ because it should not
 --     # affect the prep. We want to cache as much as possible!
@@ -229,20 +230,25 @@ def cachedPrep {S : Type} (svc : PrepServices S) (ctx backend tree : Nat) :
   let dictionary ← taskDictionary svc
   stablePrep svc ctx backend tree dictionary key
 
--- Source: src/ConstantOptimization.jl:273-276
+-- Source: src/ConstantOptimization.jl:274-278
 -- @unstable function GradEvaluator(e::Evaluator, backend)
+--     backend isa AutoEnzyme && error("Please load the `Enzyme.jl` package.")
 --     prep = isnothing(backend) ? nothing : _cached_prep(e.ctx, backend, e.tree)
 --     return GradEvaluator(e, prep, backend, nothing)
 -- end
+/-- Base constructor only. With the Enzyme extension loaded, its more specific
+`GradEvaluator` constructor handles AutoEnzyme instead. -/
 def prepareGrad {S : Type} (svc : PrepServices S) (ctx tree : Nat)
     (backend : Option Nat) : Effect S (Option PrepObject × Option Unit) := do
   match backend with
   | none => pure (none, none)
   | some ad =>
+    if svc.isAutoEnzyme ad then
+      failEffect (.errorException "Please load the `Enzyme.jl` package.")
     let p ← cachedPrep svc ctx ad tree
     pure (some p, none)
 
-/-- Gradient callback data, `src/ConstantOptimization.jl:267-271,289-304`.
+/-- Gradient callback data, `src/ConstantOptimization.jl:268-273,291-306`.
 AD's tree gradient and the preparation object remain arbitrary types. -/
 structure GradEvaluator (C H R G P : Type) where
   evaluator : Evaluator C H R
@@ -253,17 +259,8 @@ structure GradEvaluator (C H R G P : Type) where
   length : Nat → Effect (EvalState C H) Int
   broadcast : Nat → Nat → Effect (EvalState C H) Unit
 
-/-- `AD` at `src/ConstantOptimization.jl:290` is the type parameter, a Julia
-Type object. Testing that object with `isa AutoEnzyme` is false. Backend failures
-therefore propagate from value_and_gradient rather than this friendly-error guard. -/
-def autoEnzymeTypeGuard (_backendType : Nat) : Bool := false
-
-@[simp] theorem autoEnzymeTypeGuard_false (backendType : Nat) :
-    autoEnzymeTypeGuard backendType = false := rfl
-
--- Source: src/ConstantOptimization.jl:289-305
+-- Source: src/ConstantOptimization.jl:291-306
 -- function (g::GradEvaluator{<:Any,AD})(_, G, x::AbstractVector) where {AD}
---     AD isa AutoEnzyme && error("Please load the `Enzyme.jl` package.")
 --     set_optimizable_parameters!(g.e.tree, x, g.e.refs)
 --     maybe_prep = isnothing(g.prep) ? () : (g.prep,)
 --     (val, grad) = value_and_gradient(g.e.ctx, maybe_prep..., g.backend, g.e.tree)
@@ -281,8 +278,6 @@ def autoEnzymeTypeGuard (_backendType : Nat) : Bool := false
 -- end
 def gradient {C H R G P : Type} (g : GradEvaluator C H R G P) (_requested : Option JF)
     (buffer : Option Nat) (x : List C) : Effect (EvalState C H) JF := do
-  if autoEnzymeTypeGuard (g.backend.getD 0) then
-    failEffect (.errorException "Please load the `Enzyme.jl` package.")
   writeParameters g.evaluator x
   modifyEffect fun s => {s with log := s.log ++ [.gradient g.evaluator.tree]}
   let (value, grad) ← g.valueGradient g.prep g.backend g.evaluator.tree
@@ -300,7 +295,7 @@ def gradient {C H R G P : Type} (g : GradEvaluator C H R G P) (_requested : Opti
     pure value
   | _, _ => pure value
 
--- Source: src/ConstantOptimization.jl:178-193
+-- Source: src/ConstantOptimization.jl:179-194
 -- function _optimize_constants(
 --     dataset, member::P, x0, refs, options, algorithm, optimizer_options, rng
 -- )::Tuple{P,Float64} where {T,L,N,P<:AbstractPopMember{T,L,N}}
@@ -335,7 +330,7 @@ def buildEvaluators {C H R G : Type}
   let (prep, _) ← prepareGrad prep ctx tree backend
   pure (e, ⟨e, prep, backend, valueGradient ctx, extract, length, broadcast⟩)
 
-/-- Optim sees either f or only_fg!(fg!), `src/ConstantOptimization.jl:205-209`. -/
+/-- Optim sees either f or only_fg!(fg!), `src/ConstantOptimization.jl:206-210`. -/
 abbrev FG (C H : Type) := Option JF → Option Nat → List C → Effect (EvalState C H) JF
 
 inductive Objective (C H : Type) where
@@ -347,7 +342,7 @@ def Objective.kind {C H : Type} : Objective C H → ObjectiveKind
   | .valueGradient _ => .valueGradient
 
 /-- Arbitrary Optim return fields read by this source, plus counters it does not
-read, `src/ConstantOptimization.jl:211-237`. No optimizer correctness is assumed. -/
+read, `src/ConstantOptimization.jl:212-238`. No optimizer correctness is assumed. -/
 structure OptimResult (C : Type) where
   minimizer : List C
   minimum : JF
@@ -386,12 +381,12 @@ def datasetFraction {S : Type} (indices : Option Nat) (readLength : Nat → S �
     | (.error e, after) => (.error e, after)
     | (.ok n, after) => (.ok (round64 (floatInt n / floatInt (fullCount after))), after)
 
-/-- The strict best-result update, `src/ConstantOptimization.jl:225-227`. -/
+/-- The strict best-result update, `src/ConstantOptimization.jl:226-228`. -/
 def chooseResult {C : Type} (best candidate : OptimResult C) : OptimResult C :=
   if less candidate.minimum best.minimum then candidate else best
 
 /-- One call of Optim.optimize; the implementation is quantified over,
-`src/ConstantOptimization.jl:211,221`. -/
+`src/ConstantOptimization.jl:212,222`. -/
 def runOptimizer {C H : Type} (optimizer : Optimizer C H) (obj : Objective C H)
     (x : List C) (cfg : Config) : Effect (EvalState C H) (OptimResult C) := do
   modifyEffect fun s => {s with log := s.log ++ [.optimizer x cfg.algorithm obj.kind]}
@@ -403,7 +398,7 @@ structure RestartServices (C H : Type) where
   randn : Nat → Nat → List Nat → Effect (EvalState C H) (List C)
   broadcast : Nat → List C → List C → Effect (EvalState C H) (List C)
 
--- Source: src/ConstantOptimization.jl:215-228
+-- Source: src/ConstantOptimization.jl:216-229
 -- for _ in 1:(options.optimizer_nrestarts)
 --     xt = let
 --         ET = eltype(x0)
@@ -474,7 +469,7 @@ def memberComplexity {C H : Type} (complexity : Nat → Effect (EvalState C H) I
   updateAllocatedMember addr fun current => { current with complexity := size }
   pure size
 
--- Source: src/ConstantOptimization.jl:232-236; src/PopMember.jl:44-57
+-- Source: src/ConstantOptimization.jl:233-237; src/PopMember.jl:44-57
 def stockFinishServices {C H : Type}
     (complexity : Nat → Effect (EvalState C H) Int)
     (countedCost : JF → Int → Effect (EvalState C H) JF)
@@ -491,7 +486,7 @@ def stockFinishServices {C H : Type}
   birth := birth
   assignBirth addr birthOrder := updateAllocatedMember addr fun m => { m with birth := birthOrder }
 
--- Source: src/ConstantOptimization.jl:230-243
+-- Source: src/ConstantOptimization.jl:231-244
 -- if result.minimum < baseline
 --     set_optimizable_parameters!(member.tree, result.minimizer, refs)
 --     member.loss = f(result.minimizer; regularization=true)
@@ -532,7 +527,7 @@ structure OptimServices (C H : Type) where
   restart : RestartServices C H
   finish : FinishServices C H
 
--- Source: src/ConstantOptimization.jl:205-214
+-- Source: src/ConstantOptimization.jl:206-214
 -- obj = if algorithm isa Optim.Newton || options.autodiff_backend === nothing
 --     f
 -- else
@@ -557,7 +552,7 @@ def optimizeInner {C H R : Type} (svc : OptimServices C H) (e : Evaluator C H R)
     first (weightedCalls first.fCalls fraction)
   finish e svc.finish x0 baseline best n fraction member
 
--- Source: src/ConstantOptimization.jl:178-193
+-- Source: src/ConstantOptimization.jl:179-194
 def optimizePrepared {C H R G : Type}
     (construct : Nat → R → Effect (EvalState C H) (Evaluator C H R × GradEvaluator C H R G PrepObject))
     (svc : OptimServices C H) (cfg : Config) (x0 : List C) (refs : R) (member : Nat) :
@@ -624,7 +619,7 @@ def invokePrepared {H R : Type} (inner : Prepared H R) (args : Invocation)
   traceEntry (.prepared args x0 refs)
   inner args x0 refs
 
--- Source: src/ConstantOptimization.jl:194-201
+-- Source: src/ConstantOptimization.jl:195-202
 -- function _optimize_constants(
 --     dataset, member::P, options, algorithm, optimizer_options, rng
 -- )::Tuple{P,Float64} where {T,L,N,P<:AbstractPopMember{T,L,N}}
@@ -639,7 +634,7 @@ def optimizeRaw {H R : Type} (hooks : EntryHooks H R) (inner : Prepared H R)
   let count ← invokePrepared inner args x0 refs
   pure (args.member, count)
 
--- Source: src/ConstantOptimization.jl:141-174
+-- Source: src/ConstantOptimization.jl:142-177
 -- @unstable function optimize_constants(...)
 --     ...
 --     opt_options =
@@ -689,7 +684,7 @@ def prepareOnStore {C H R G : Type}
     let (result, heap) := run s.heap
     (result, {s with heap := heap})
 
--- Source: src/ConstantOptimization.jl:141-244
+-- Source: src/ConstantOptimization.jl:142-245
 def optimizeComplete {C H R G : Type} (hooks : EntryHooks (EvalState C H) R)
     (element : DatasetElement)
     (construct : Invocation → Nat → R →
