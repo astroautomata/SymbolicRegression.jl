@@ -121,7 +121,10 @@ export default defineConfig({
     },
     nav,
     sidebar: 'REPLACE_ME_DOCUMENTER_VITEPRESS',
-    editLink: 'REPLACE_ME_DOCUMENTER_VITEPRESS',
+    editLink: {
+      pattern: ({ filePath, frontmatter }) =>
+        `https://github.com/astroautomata/SymbolicRegression.jl/edit/master/${frontmatter.source ?? `docs/src/${filePath}`}`
+    },
     socialLinks: [
       { icon: 'github', link: 'https://github.com/MilesCranmer/SymbolicRegression.jl' }
     ],
