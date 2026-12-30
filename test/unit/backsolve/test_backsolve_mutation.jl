@@ -443,6 +443,39 @@
         @test result.tree !== nothing || result.member !== nothing
     end
 
+    @testset "Integration - backsolve mutates higher-arity trees" begin
+        using SymbolicRegression.MutateModule: mutate!
+
+        options = options_with_backsolve(;
+            operators=OperatorEnum(1 => (), 2 => (+, *), 3 => (fma,)), maxsize=20
+        )
+        # fma(x, 2, 7) == 2x + 7, while the target is 3x + 1
+        tree = Node{Float64,3}(;
+            op=1,
+            children=(
+                Node{Float64,3}(; feature=1),
+                Node{Float64,3}(; val=2.0),
+                Node{Float64,3}(; val=7.0),
+            ),
+        )
+        X = randn(StableRNG(0), Float64, 1, 64)
+        dataset = Dataset(X, 3.0 .* X[1, :] .+ 1.0)
+        ex = Expression(tree; operators=options.operators)
+        member = PopMember(dataset, ex, options; deterministic=true)
+
+        result = mutate!(
+            copy(ex),
+            member,
+            BacksolveMutation(),
+            options;
+            trace=Dict{String,Any}(),
+            dataset=dataset,
+        )
+
+        @test result.success
+        @test result.member.loss < member.loss
+    end
+
     @testset "Integration - backsolve in equation_search" begin
         X = reshape(Float64[1.0, 2.0, 3.0, 4.0], 1, 4)
         y = 2 .* vec(X) .+ 1

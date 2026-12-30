@@ -123,7 +123,6 @@ position; `sub t n` is the node object at that position and `splice t n x` is
 `set_child!(parent, x, idx)` with `(parent, idx) = _find_parent(tree, node)`. -/
 structure BS (E : Type) where
   isExpression : Bool
-  binaryNode : Bool
   leaf : E → Bool
   sharing : Bool
   hasTarget : Bool
@@ -200,10 +199,9 @@ def bsLoop {E : Type} (b : BS E) (parentCost : JF) :
     (trace : Option (String × String)) : HRes E × Option (String × String) :=
   ({ out := .tree t, evals, success := false }, trace.map (fun _ => ("reject", reason)))
 
--- Source: src/Mutate.jl:774-783
+-- Source: src/Mutate.jl:773-780
 def earlyBacksolveRejection {E : Type} (b : BS E) (t : E) : Option String :=
   if !b.isExpression then some "backsolve_unsupported_expression"
-  else if !b.binaryNode then some "backsolve_unsupported_node_type"
   else if b.leaf t then some "backsolve_single_node"
   else if b.sharing then some "backsolve_shared_nodes"
   else if !b.hasTarget then some "backsolve_missing_target"
@@ -231,9 +229,9 @@ theorem backsolveFailureTrace_holds : backsolveFailureTrace := by
   intro E b t previous h
   simp [backsolvePrecheck, earlyBacksolveRejection, h]
 
-/-- Backsolve mutation, including the early failures at src/Mutate.jl:774-783. -/
+/-- Backsolve mutation, including the early failures at src/Mutate.jl:773-780. -/
 def backsolveH {E : Type} (b : BS E) (parent : Member E) (t : E) (rng : RNG) : HRes E × RNG :=
-  if !b.isExpression || !b.binaryNode || b.leaf t || b.sharing || !b.hasTarget || !b.hasOps then
+  if !b.isExpression || b.leaf t || b.sharing || !b.hasTarget || !b.hasOps then
     ((backsolveFail t (.fin 0) ((earlyBacksolveRejection b t).getD "backsolve_missing_operators") none).1, rng)
   else bsLoop b parent.cost b.nodeAttempts t none (.fin 0) rng
 

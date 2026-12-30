@@ -9,8 +9,8 @@ Trees are DE's pure `Tree JF` (plain `Node`, `preserve_sharing = false`). The in
 identified by its path of one-based child indices from the root (`none` when the node is not
 in the tree); for an alias-free tree this is exactly the object identity tested by `===` at
 `src/EvaluateInverse.jl:168,253`. Node degrees are at most 2 (`Node{T,2}`, the default node
-type and the only one `BacksolveMutation` accepts, `src/Mutate.jl:777`); a node of higher
-degree is outside the model. The data matrix is the list of samples (`X[:, r]`), each a list
+type); a node of higher degree, which `BacksolveMutation` also accepts, is outside the
+model. The data matrix is the list of samples (`X[:, r]`), each a list
 of feature values. Sibling subtrees use DE's constant-tree shortcut before rowwise
 evaluation with `early_exit=false` (`src/EvaluateInverse.jl:27-60`); the evaluation buffer reset
 (`_reset_eval_buffer!`) has no observable effect here.
