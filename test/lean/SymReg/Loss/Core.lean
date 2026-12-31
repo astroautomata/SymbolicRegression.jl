@@ -366,7 +366,7 @@ structure Basic where
   xUnits : Bool := false
   yUnits : Bool := false
 
-/-- BasicDataset or a SubDataset view (`src/Dataset.jl:90-96,258-259`). -/
+/-- BasicDataset or a SubDataset batch (`src/Dataset.jl`). -/
 structure Dataset where
   full : Basic
   indices : Option (List Nat) := none
@@ -377,28 +377,26 @@ def at1 {T : Type} (xs : List T) (i : Nat) : Jl T :=
   | some x => .ok x
   | none => .error .boundsError
 
-/-- View indexing preserves order and repeated indices (`src/Dataset.jl:97-107`). -/
+/-- Batch indexing preserves order and repeated indices (`src/Dataset.jl`). -/
 def selected {T : Type} (xs : List T) : Option (List Nat) → Jl (List T)
   | none => .ok xs
   | some indices => indices.mapM (at1 xs)
 
-/-- `.X` returns precisely the selected columns (`src/Dataset.jl:98-99`). -/
+/-- `.X` returns precisely the selected columns (`src/Dataset.jl`). -/
 def getX (d : Dataset) : Jl (List (List JF)) := selected d.full.columns d.indices
 
-/-- Optional `.y`/`.weights` views (`src/Dataset.jl:100-105`). -/
+/-- Optional `.y`/`.weights` rows (`src/Dataset.jl`). -/
 def selectedOptional (xs : Option (List JF)) (indices : Option (List Nat)) :
     Jl (Option (List JF)) :=
   match xs with
   | none => .ok none
   | some xs => (selected xs indices).map some
 
-/-- Dataset weights, including the SubDataset view (`src/Dataset.jl:103-105,255`). -/
+/-- Dataset weights, including those of a SubDataset (`src/Dataset.jl`). -/
 def getWeights (d : Dataset) : Jl (Option (List JF)) := selectedOptional d.full.weights d.indices
 
--- Source: src/Dataset.jl:100-102
--- elseif prop == :y
---     y = get_full_dataset(d).y
---     return isnothing(y) ? y : view(y, get_indices(d))
+-- Source: src/Dataset.jl, SubDataset constructor
+-- isnothing(y) ? nothing : y[indices]
 def getTarget (d : Dataset) : Jl (Option (List JF)) := selectedOptional d.full.y d.indices
 
 /-- The target array assertion in `_eval_loss` (`src/LossFunctions.jl:132,137`). -/
