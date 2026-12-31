@@ -165,20 +165,48 @@ theorem fillVisits_holds : fillVisits := by
   · intro d x y v e s hxy
     simp [fillDataset, fillDataset.go, failingTarget, fillValue, fillUnless, denseFill, Except.map, hxy, Ne.symm hxy]
 
+private theorem copyRows_indices (xs : Option Nat) (rows : List Int) (a : Arrays) :
+    (copyRows xs rows a).2.indices = a.indices := by
+  cases xs with
+  | none => rfl
+  | some x =>
+    simp only [copyRows]
+    split <;> rfl
+
 def batchMetadata : Prop :=
-  ∀ d (indices : List Int) names (size : Int),
-    let b := batch d indices
-    getFullDataset b = d ∧ getIndices b = some indices ∧
-    propertyNames names b = propertyNames names ⟨d, none⟩ ∧ sampleCount b = indices.length ∧
-    (∀ (R : Type) (rng : R) sample,
-      (∀ e, sample rng d.columns.length size = .error e → batchDefault sample rng d size = .error e) ∧
-      (sample rng d.columns.length size = .ok indices → batchDefault sample rng d size = .ok b))
+  ∀ (d : BasicRef) (indices : Nat) (a : Arrays) (names : BasicRef → List String) (size : Int),
+    (∀ b after, batch d indices a = (.ok b, after) →
+      getFullDataset b = d ∧ propertyNames names b = names d ∧
+      after.indices (getIndices b) = a.indices indices ∧
+      sampleCount b after = (a.indices indices).length) ∧
+    ∀ (R : Type) (rand : Nat → Int → Effect R (List Int)) (rng rng' : R),
+      (∀ e, rand (a.matrix d.X).length size rng = (.error e, rng') →
+        batchDefault rand d size (rng, a) = (.error e, (rng', a))) ∧
+      ∀ drawn, rand (a.matrix d.X).length size rng = (.ok drawn, rng') →
+        let (fresh, a') := a.allocIndices drawn
+        batchDefault rand d size (rng, a) = ((batch d fresh a').1, (rng', (batch d fresh a').2))
 
 theorem batchMetadata_holds : batchMetadata := by
-  intro d indices names size
-  refine ⟨rfl, rfl, rfl, rfl, ?_⟩
-  intro R rng sample
-  constructor <;> intros <;> simp_all [batchDefault, batchWithRNG, Except.map]
+  intro d indices a names size
+  constructor
+  · intro b after h
+    simp only [batch, subDataset, Arrays.allocIndices, Arrays.allocMatrix] at h
+    split at h
+    · simp at h
+    · split at h
+      · simp at h
+      · rename_i hy
+        split at h
+        · simp at h
+        · rename_i hw
+          simp only [Prod.mk.injEq, Except.ok.injEq] at h
+          obtain ⟨rfl, rfl⟩ := h
+          have iy := congrArg (fun r => r.2.indices) hy
+          have iw := congrArg (fun r => r.2.indices) hw
+          simp only [copyRows_indices] at iy iw
+          simp [getFullDataset, propertyNames, getIndices, sampleCount, ← iw, ← iy]
+  · intro R rand rng rng'
+    constructor <;> intros <;> simp_all [batchDefault, batchWithRNG]
 
 open DynExpr.Registry
 
@@ -201,7 +229,7 @@ def entries : List Entry := [
     status := .proven, prop := ``fillVisits, thm := some ``fillVisits_holds },
   { id := "dataset-batch-metadata", juliaFile := "src/Dataset.jl",
     juliaFns := ["batch", "get_full_dataset", "get_indices", "propertynames", "getproperty"],
-    statement := "A batch retains its source and signed indices unchanged, counts repeated samples, and forwards property names. Random batch construction forwards the exact sampler error or wraps the drawn indices."
+    statement := "A successful batch retains its source and a copy of its signed indices, counts repeated samples, and forwards property names. Random batch construction forwards the exact sampler error or batches the drawn indices."
     preconditions := "None; sampler receives the signed size, including negative sizes."
     status := .proven, prop := ``batchMetadata, thm := some ``batchMetadata_holds }
 ]
