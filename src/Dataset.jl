@@ -180,7 +180,7 @@ function Dataset(
         display_variable_names, ["x$(subscriptify(i))" for i in 1:nfeatures]
     )
     y_variable_name = @something(y_variable_name, ("y" ∉ variable_names) ? "y" : "target")
-    avg_y = if y === nothing || !(eltype(y) isa Number)
+    avg_y = if y === nothing || !(T <: Number && eltype(y) <: T)
         nothing
     else
         if weights !== nothing
