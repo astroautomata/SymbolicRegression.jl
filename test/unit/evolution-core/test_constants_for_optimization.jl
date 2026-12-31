@@ -33,6 +33,49 @@
     )
 end
 
+@testitem "Enzyme reports a missing backend before gradient preparation" begin
+    using SymbolicRegression
+    using SymbolicRegression.ConstantOptimizationModule:
+        Evaluator, EvaluatorContext, GradEvaluator, get_optimizable_parameters
+
+    options = Options(; autodiff_backend=:Enzyme)
+    ex = Expression(Node(Float64; val=2.0); options.operators)
+    _, refs = get_optimizable_parameters(ex, options)
+    dataset = Dataset(ones(1, 2), zeros(2))
+    evaluator = Evaluator(ex, refs, EvaluatorContext(dataset, options, nothing))
+    @test_throws "Please load the `Enzyme.jl` package" GradEvaluator(
+        evaluator, options.autodiff_backend
+    )
+end
+
+@testitem "Custom refs select gradients from expression shadows" begin
+    using SymbolicRegression
+    using DynamicExpressions: get_scalar_constants
+
+    struct Selected
+        indices::Vector{Int}
+    end
+    function SymbolicRegression.extract_optimizable_gradient(
+        grad, ::Expression, refs::Selected
+    )
+        return first(get_scalar_constants(grad))[refs.indices]
+    end
+    function SymbolicRegression.extract_optimizable_gradient(
+        grad, ::ComposableExpression, refs::Selected
+    )
+        return first(get_scalar_constants(grad))[refs.indices]
+    end
+
+    options = Options(; binary_operators=(+, *))
+    for E in (Expression, ComposableExpression)
+        x = E(Node{Float64}(; feature=1); options.operators)
+        ex = 2.0 * x + 3.0
+        shadow = 7.0 * x + 11.0
+        @test SymbolicRegression.extract_optimizable_gradient(shadow, ex, Selected([2])) ==
+            [11.0]
+    end
+end
+
 @testitem "Template optimizable selection delegates through its combiner" begin
     using DynamicExpressions
     using SymbolicRegression
