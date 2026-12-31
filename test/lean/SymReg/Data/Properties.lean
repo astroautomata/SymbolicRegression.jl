@@ -165,48 +165,47 @@ theorem fillVisits_holds : fillVisits := by
   · intro d x y v e s hxy
     simp [fillDataset, fillDataset.go, failingTarget, fillValue, fillUnless, denseFill, Except.map, hxy, Ne.symm hxy]
 
-private theorem copyRows_indices (xs : Option Nat) (rows : List Int) (a : Arrays) :
-    (copyRows xs rows a).2.indices = a.indices := by
-  cases xs with
-  | none => rfl
-  | some x =>
-    simp only [copyRows]
-    split <;> rfl
-
 def batchMetadata : Prop :=
-  ∀ (d : BasicRef) (indices : Nat) (a : Arrays) (names : BasicRef → List String) (size : Int),
-    (∀ b after, batch d indices a = (.ok b, after) →
+  ∀ (d : BasicRef) (indices : Addr) (a : Arrays) (names : BasicRef → List String) (size : Int),
+    (∀ b after, batch d indices a = .ok (b, after) →
       getFullDataset b = d ∧ propertyNames names b = names d ∧
-      after.indices (getIndices b) = a.indices indices ∧
-      sampleCount b after = (a.indices indices).length) ∧
-    ∀ (R : Type) (rand : Nat → Int → Effect R (List Int)) (rng rng' : R),
-      (∀ e, rand (a.matrix d.X).length size rng = (.error e, rng') →
-        batchDefault rand d size (rng, a) = (.error e, (rng', a))) ∧
-      ∀ drawn, rand (a.matrix d.X).length size rng = (.ok drawn, rng') →
-        let (fresh, a') := a.allocIndices drawn
-        batchDefault rand d size (rng, a) = ((batch d fresh a').1, (rng', (batch d fresh a').2))
+      after.indices.read (getIndices b) = a.indices.read indices ∧
+      sampleCount b after = (a.indices.read indices).map List.length) ∧
+    ∀ columns, a.matrices.read d.X = .ok columns →
+      ∀ (R : Type) (rand : Nat → Int → R → Jl (List Int × R)) (rng : R),
+        (∀ e, rand columns.length size rng = .error e →
+          batchDefault rand rng d size a = .error e) ∧
+        ∀ drawn next, rand columns.length size rng = .ok (drawn, next) →
+          let (fresh, indexHeap) := a.indices.alloc drawn
+          batchDefault rand rng d size a =
+            (batch d fresh { a with indices := indexHeap }).map fun (b, after) => (b, next, after)
 
 theorem batchMetadata_holds : batchMetadata := by
   intro d indices a names size
   constructor
   · intro b after h
-    simp only [batch, subDataset, Arrays.allocIndices, Arrays.allocMatrix] at h
+    simp only [batch, subDataset, bind, Except.bind] at h
     split at h
     · simp at h
-    · split at h
-      · simp at h
-      · rename_i hy
-        split at h
-        · simp at h
-        · rename_i hw
-          simp only [Prod.mk.injEq, Except.ok.injEq] at h
-          obtain ⟨rfl, rfl⟩ := h
-          have iy := congrArg (fun r => r.2.indices) hy
-          have iw := congrArg (fun r => r.2.indices) hw
-          simp only [copyRows_indices] at iy iw
-          simp [getFullDataset, propertyNames, getIndices, sampleCount, ← iw, ← iy]
-  · intro R rand rng rng'
-    constructor <;> intros <;> simp_all [batchDefault, batchWithRNG]
+    rename_i rows hrows
+    split at h
+    · simp at h
+    split at h
+    · simp at h
+    split at h
+    · simp at h
+    split at h
+    · simp at h
+    simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    simp [getFullDataset, propertyNames, getIndices, sampleCount, Heap.read_alloc_same, hrows]
+  · intro columns hX R rand rng
+    constructor
+    · intro e he
+      simp [batchDefault, batchWithRNG, hX, he, bind, Except.bind]
+    · intro drawn next hr
+      simp only [batchDefault, batchWithRNG, hX, hr, bind, Except.bind]
+      cases batch d (a.indices.alloc drawn).1 { a with indices := (a.indices.alloc drawn).2 } <;> rfl
 
 open DynExpr.Registry
 

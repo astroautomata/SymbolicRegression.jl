@@ -1,5 +1,6 @@
 import SymReg.Loss.Witnesses
 import DynExpr.Registry.Types
+import DynExpr.Runtime.Heap
 
 namespace SymReg.Data
 open DynExpr
@@ -324,59 +325,53 @@ end
 -/
 def maxFeatures (d : Built) (_ : Nat) : Nat := d.matrix.nrows
 
-/-- Contents of mutable arrays by address. Addresses from `next` on are unused. -/
+/-- The mutable arrays, with one heap for each kind. -/
 structure Arrays where
-  next : Nat
-  matrix : Nat → List (List JF)
-  vector : Nat → List JF
-  indices : Nat → List Int
+  matrices : Heap (List (List JF))
+  vectors : Heap (List JF)
+  indices : Heap (List Int)
 
-def Arrays.allocMatrix (a : Arrays) (x : List (List JF)) : Nat × Arrays :=
-  (a.next, { a with next := a.next + 1, matrix := fun i => if i = a.next then x else a.matrix i })
-
-def Arrays.allocVector (a : Arrays) (x : List JF) : Nat × Arrays :=
-  (a.next, { a with next := a.next + 1, vector := fun i => if i = a.next then x else a.vector i })
-
-def Arrays.allocIndices (a : Arrays) (x : List Int) : Nat × Arrays :=
-  (a.next, { a with next := a.next + 1, indices := fun i => if i = a.next then x else a.indices i })
+def readOptional {A : Type} (h : Heap A) : Option Addr → Jl (Option A)
+  | none => .ok none
+  | some x => (h.read x).map some
 
 /-- A BasicDataset holds its arrays by reference. `fields` supplies everything else. -/
 structure BasicRef where
-  X : Nat
-  y : Option Nat
-  weights : Option Nat
+  X : Addr
+  y : Option Addr
+  weights : Option Addr
   fields : SymReg.Loss.Basic
 
-def BasicRef.read (d : BasicRef) (a : Arrays) : SymReg.Loss.Basic :=
-  { d.fields with columns := a.matrix d.X, y := d.y.map a.vector, weights := d.weights.map a.vector }
-
-/-- The arrays of a BasicDataset exist. -/
-def BasicRef.Allocated (d : BasicRef) (a : Arrays) : Prop :=
-  d.X < a.next ∧ (∀ y, d.y = some y → y < a.next) ∧ ∀ w, d.weights = some w → w < a.next
+def BasicRef.read (d : BasicRef) (a : Arrays) : Jl SymReg.Loss.Basic := do
+  let columns ← a.matrices.read d.X
+  let y ← readOptional a.vectors d.y
+  let weights ← readOptional a.vectors d.weights
+  return { d.fields with columns, y, weights }
 
 -- Source: src/Dataset.jl:95-109
 structure SubDatasetRef where
   full : BasicRef
-  indices : Nat
-  X : Nat
-  y : Option Nat
-  weights : Option Nat
+  indices : Addr
+  X : Addr
+  y : Option Addr
+  weights : Option Addr
 
 /-- The indices and rows that loss code reads from a SubDataset. -/
-def SubDatasetRef.readBatch (b : SubDatasetRef) (a : Arrays) : SymReg.Loss.Batch :=
-  ⟨(a.indices b.indices).map Int.toNat, a.matrix b.X, b.y.map a.vector, b.weights.map a.vector⟩
-
-def SubDatasetRef.read (b : SubDatasetRef) (a : Arrays) : SymReg.Loss.Dataset :=
-  ⟨b.full.read a, some (b.readBatch a)⟩
+def SubDatasetRef.readBatch (b : SubDatasetRef) (a : Arrays) : Jl SymReg.Loss.Batch := do
+  let indices ← a.indices.read b.indices
+  let columns ← a.matrices.read b.X
+  let y ← readOptional a.vectors b.y
+  let weights ← readOptional a.vectors b.weights
+  return ⟨indices.map Int.toNat, columns, y, weights⟩
 
 /-- `isnothing(y) ? nothing : y[indices]` allocates a new vector. -/
-def copyRows (xs : Option Nat) (indices : List Int) : Effect Arrays (Option Nat) := fun a =>
-  match xs with
-  | none => (.ok none, a)
-  | some x =>
-    match SymReg.Loss.selectRows (a.vector x) (indices.map Int.toNat) with
-    | .error e => (.error e, a)
-    | .ok rows => let (y, a) := a.allocVector rows; (.ok (some y), a)
+def copyRows (h : Heap (List JF)) (indices : List Int) :
+    Option Addr → Jl (Option Addr × Heap (List JF))
+  | none => .ok (none, h)
+  | some x => do
+    let rows ← SymReg.Loss.selectRows (← h.read x) (indices.map Int.toNat)
+    let (y, h) := h.alloc rows
+    return (some y, h)
 
 -- Source: src/Dataset.jl:110-119
 /-
@@ -391,19 +386,14 @@ function SubDataset(dataset::BasicDataset, indices::AbstractVector{Int})
     )
 end
 -/
-def subDataset (d : BasicRef) (indices : Nat) : Effect Arrays SubDatasetRef := fun a =>
-  let rows := a.indices indices
-  let (stored, a) := a.allocIndices rows
-  match SymReg.Loss.selectRows (a.matrix d.X) (rows.map Int.toNat) with
-  | .error e => (.error e, a)
-  | .ok columns =>
-    let (X, a) := a.allocMatrix columns
-    match copyRows d.y rows a with
-    | (.error e, a) => (.error e, a)
-    | (.ok y, a) =>
-      match copyRows d.weights rows a with
-      | (.error e, a) => (.error e, a)
-      | (.ok weights, a) => (.ok ⟨d, stored, X, y, weights⟩, a)
+def subDataset (d : BasicRef) (indices : Addr) (a : Arrays) : Jl (SubDatasetRef × Arrays) := do
+  let rows ← a.indices.read indices
+  let (stored, indexHeap) := a.indices.alloc rows
+  let columns ← SymReg.Loss.selectRows (← a.matrices.read d.X) (rows.map Int.toNat)
+  let (X, matrices) := a.matrices.alloc columns
+  let (y, vectors) ← copyRows a.vectors rows d.y
+  let (weights, vectors) ← copyRows vectors rows d.weights
+  return (⟨d, stored, X, y, weights⟩, ⟨matrices, vectors, indexHeap⟩)
 
 -- Source: src/Dataset.jl:125-129
 -- elseif prop == :n
@@ -411,7 +401,8 @@ def subDataset (d : BasicRef) (indices : Nat) : Effect Arrays SubDatasetRef := f
 -- else
 --     # Forward all other properties
 --     return getproperty(get_full_dataset(d), prop)
-def sampleCount (b : SubDatasetRef) (a : Arrays) : Nat := (a.indices b.indices).length
+def sampleCount (b : SubDatasetRef) (a : Arrays) : Jl Nat :=
+  (a.indices.read b.indices).map List.length
 
 def otherProperty {A : Type} (get : SymReg.Loss.Basic → String → Jl A)
     (d : SymReg.Loss.Dataset) (prop : String) : Jl A := get d.full prop
@@ -423,7 +414,7 @@ def otherProperty {A : Type} (get : SymReg.Loss.Basic → String → Jl A)
 -/
 def getFullDataset (b : SubDatasetRef) : BasicRef := b.full
 
-def getIndices (b : SubDatasetRef) : Nat := b.indices
+def getIndices (b : SubDatasetRef) : Addr := b.indices
 
 -- Source: src/Dataset.jl:132
 /-
@@ -438,7 +429,8 @@ function batch(dataset::BasicDataset, indices::AbstractVector{Int})
     return SubDataset(dataset, indices)
 end
 -/
-def batch (d : BasicRef) (indices : Nat) : Effect Arrays SubDatasetRef := subDataset d indices
+def batch (d : BasicRef) (indices : Addr) (a : Arrays) : Jl (SubDatasetRef × Arrays) :=
+  subDataset d indices a
 
 -- Source: src/Dataset.jl:329-331
 /-
@@ -446,14 +438,12 @@ function batch(rng::AbstractRNG, dataset::BasicDataset{T,L}, batch_size::Int) wh
     return batch(dataset, rand(rng, 1:(dataset.n), batch_size))
 end
 -/
-def batchWithRNG {R : Type} (rand : Nat → Int → Effect R (List Int))
-    (d : BasicRef) (size : Int) : Effect (R × Arrays) SubDatasetRef := fun (rng, a) =>
-  match rand (a.matrix d.X).length size rng with
-  | (.error e, rng) => (.error e, (rng, a))
-  | (.ok drawn, rng) =>
-    let (indices, a) := a.allocIndices drawn
-    let (out, a) := batch d indices a
-    (out, (rng, a))
+def batchWithRNG {R : Type} (rand : Nat → Int → R → Jl (List Int × R)) (rng : R)
+    (d : BasicRef) (size : Int) (a : Arrays) : Jl (SubDatasetRef × R × Arrays) := do
+  let (drawn, rng) ← rand (← a.matrices.read d.X).length size rng
+  let (indices, indexHeap) := a.indices.alloc drawn
+  let (b, a) ← batch d indices { a with indices := indexHeap }
+  return (b, rng, a)
 
 -- Source: src/Dataset.jl:332-334
 /-
@@ -461,8 +451,8 @@ function batch(dataset::BasicDataset, batch_size::Int)
     return batch(default_rng(), dataset, batch_size)
 end
 -/
-def batchDefault {R : Type} (rand : Nat → Int → Effect R (List Int))
-    (d : BasicRef) (size : Int) : Effect (R × Arrays) SubDatasetRef :=
-  batchWithRNG rand d size
+def batchDefault {R : Type} (rand : Nat → Int → R → Jl (List Int × R)) (rng : R)
+    (d : BasicRef) (size : Int) (a : Arrays) : Jl (SubDatasetRef × R × Arrays) :=
+  batchWithRNG rand rng d size a
 
 end SymReg.Data

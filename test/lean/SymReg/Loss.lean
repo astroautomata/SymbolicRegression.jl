@@ -73,12 +73,12 @@ def entries : List Entry := [
   { id := "loss-batch-fields", juliaFile := "src/Dataset.jl"
     juliaFns := ["batch", "SubDataset", "getproperty", "get_indices", "get_full_dataset"]
     statement := "Batch construction succeeds exactly when every index is in bounds for the columns and for each present target and weight vector, and otherwise throws BoundsError. The batch then counts its indices and reads the selected columns, targets and weights, preserving absent fields."
-    preconditions := "The arrays of the dataset exist."
+    preconditions := "The arrays of the dataset and the index vector exist."
     status := .proven, prop := ``batch_fields, thm := some ``batch_fields_holds },
   { id := "loss-batch-order", juliaFile := "src/Dataset.jl"
     juliaFns := ["batch", "getproperty"]
     statement := "For explicit and sampled batches, at every position of each present field the selected sample corresponds to the index at that position, including repetitions. A sampled batch keeps the drawn indices and the advanced generator state."
-    preconditions := "The arrays of the dataset exist; construction succeeds."
+    preconditions := "The arrays of the dataset and any supplied index vector exist; construction succeeds."
     status := .proven, prop := ``batch_order, thm := some ``batch_order_holds,
     notes := "rand is an arbitrary stateful callback, so its distribution and its own failures are not modelled here." },
   { id := "loss-batch-independent", juliaFile := "src/Dataset.jl"

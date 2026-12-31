@@ -306,7 +306,7 @@ private theorem at1_observation {A : Type} (xs : List A) (i : Int) :
     simp [h, this]
   · have h0 : i.toNat ≠ 0 := by omega
     have h1 : i.toNat - 1 = (i - 1).toNat := by omega
-    rw [if_neg h0, if_neg h, h1]
+    rw [ite_eq_right h0, ite_eq_right h, h1]
     cases xs[(i - 1).toNat]? <;> rfl
 
 private theorem selectRows_ok {A : Type} (xs : List A) (indices : List Int)
@@ -358,127 +358,187 @@ private def FieldsInBounds (full : Basic) (indices : List Int) : Prop :=
   InBounds full.columns indices ∧ (∀ y, full.y = some y → InBounds y indices) ∧
     ∀ w, full.weights = some w → InBounds w indices
 
-/-- The rows and addresses that a successful constructor call must produce. -/
-private structure Built (d : Data.BasicRef) (given : Nat) (a : Data.Arrays)
-    (b : Data.SubDatasetRef) (after : Data.Arrays) : Prop where
-  full : b.full = d
-  indices : after.indices b.indices = a.indices given
-  X : after.matrix b.X = rowsAt (a.matrix d.X) (a.indices given)
-  y : b.y.map after.vector = (d.y.map a.vector).map (rowsAt · (a.indices given))
-  weights : b.weights.map after.vector = (d.weights.map a.vector).map (rowsAt · (a.indices given))
-  freshIndices : a.next ≤ b.indices
-  freshX : a.next ≤ b.X
-  freshY : ∀ y, b.y = some y → a.next ≤ y
-  freshWeights : ∀ w, b.weights = some w → a.next ≤ w
-  frame : ∀ i, i < a.next →
-    after.matrix i = a.matrix i ∧ after.vector i = a.vector i ∧ after.indices i = a.indices i
+private theorem read_ok {A : Type} {h : Heap A} {x : Addr} {value : A}
+    (hr : h.read x = .ok value) : h.cells x = some value ∧ x < h.next := by
+  unfold Heap.read at hr
+  split at hr
+  · simp at hr
+  · rename_i hc
+    refine ⟨by simpa using hc.trans (congrArg some (Except.ok.inj hr)), ?_⟩
+    apply Nat.lt_of_not_le
+    intro hle
+    simp [h.fresh x hle] at hc
 
-private theorem batch_ok (d : Data.BasicRef) (indices : Nat) (a : Data.Arrays)
-    (hd : d.Allocated a) (h : FieldsInBounds (d.read a) (a.indices indices)) :
-    ∃ b after, Data.batch d indices a = (.ok b, after) ∧ Built d indices a b after := by
-  obtain ⟨X, y, w, fields⟩ := d
-  obtain ⟨_, hy, hw⟩ := hd
-  obtain ⟨bX, bY, bW⟩ := h
-  have hX := selectRows_ok _ _ bX
-  simp only [Data.BasicRef.read] at hX bY bW
-  cases y with
+/-- Contents at existing addresses survive an allocation. -/
+private def Frame {A : Type} (before after : Heap A) : Prop :=
+  ∀ x, x < before.next → after.cells x = before.cells x
+
+private theorem alloc_frame {A : Type} (h : Heap A) (value : A) : Frame h (h.alloc value).2 := by
+  intro x hx
+  simp [Heap.alloc, Nat.ne_of_lt hx]
+
+private theorem read_frame {A : Type} {before after : Heap A} (frame : Frame before after)
+    {x : Addr} {value : A} (hr : before.read x = .ok value) : after.read x = .ok value := by
+  obtain ⟨hc, hx⟩ := read_ok hr
+  simp [Heap.read, frame x hx, hc]
+
+private theorem readOptional_frame {A : Type} {before after : Heap A} (frame : Frame before after)
+    {x : Option Addr} {value : Option A} (hr : Data.readOptional before x = .ok value) :
+    Data.readOptional after x = .ok value := by
+  cases x with
+  | none => exact hr
+  | some x =>
+    cases h : before.read x with
+    | error e => simp [Data.readOptional, h, Except.map] at hr
+    | ok v => simpa [Data.readOptional, h, read_frame frame h] using hr
+
+private theorem copyRows_ok {h : Heap (List JF)} {rows : List Int} {x : Option Addr}
+    {xs : Option (List JF)} (hr : Data.readOptional h x = .ok xs)
+    (hb : ∀ v, xs = some v → InBounds v rows) :
+    ∃ y after, Data.copyRows h rows x = .ok (y, after) ∧
+      Data.readOptional after y = .ok (xs.map (rowsAt · rows)) ∧
+      (∀ i, y = some i → h.next ≤ i) ∧ Frame h after ∧ h.next ≤ after.next := by
+  cases x with
   | none =>
-    cases w with
-    | none =>
-      refine ⟨_, _, by simp [Data.batch, Data.subDataset, Data.copyRows, Data.Arrays.allocIndices,
-        Data.Arrays.allocMatrix, hX]; exact ⟨rfl, rfl⟩, ?_⟩
-      constructor <;> simp <;> grind
-    | some w =>
-      have hW := selectRows_ok _ _ (bW _ rfl)
-      refine ⟨_, _, by simp [Data.batch, Data.subDataset, Data.copyRows, Data.Arrays.allocIndices,
-        Data.Arrays.allocMatrix, Data.Arrays.allocVector, hX, hW]; exact ⟨rfl, rfl⟩, ?_⟩
-      constructor <;> simp <;> grind
-  | some y =>
-    have hY := selectRows_ok _ _ (bY _ rfl)
-    cases w with
-    | none =>
-      refine ⟨_, _, by simp [Data.batch, Data.subDataset, Data.copyRows, Data.Arrays.allocIndices,
-        Data.Arrays.allocMatrix, Data.Arrays.allocVector, hX, hY]; exact ⟨rfl, rfl⟩, ?_⟩
-      constructor <;> simp <;> grind
-    | some w =>
-      have hW := selectRows_ok _ _ (bW _ rfl)
-      have hw : w ≠ a.next + 1 + 1 := by have := hw w rfl; omega
-      refine ⟨_, _, by simp [Data.batch, Data.subDataset, Data.copyRows, Data.Arrays.allocIndices,
-        Data.Arrays.allocMatrix, Data.Arrays.allocVector, hX, hY, hW, hw]; exact ⟨rfl, rfl⟩, ?_⟩
-      constructor <;> simp <;> grind
+    simp only [Data.readOptional, Except.ok.injEq] at hr
+    subst hr
+    exact ⟨none, h, rfl, rfl, by simp, fun _ _ => rfl, Nat.le_refl _⟩
+  | some x =>
+    cases hx : h.read x with
+    | error e => simp [Data.readOptional, hx, Except.map] at hr
+    | ok v =>
+      simp only [Data.readOptional, hx, Except.map, Except.ok.injEq] at hr
+      subst hr
+      refine ⟨some (h.alloc (rowsAt v rows)).1, (h.alloc (rowsAt v rows)).2, ?_, ?_, ?_,
+        alloc_frame _ _, Nat.le_succ _⟩
+      · simp [Data.copyRows, hx, selectRows_ok v rows (hb v rfl), bind, Except.bind, pure,
+          Except.pure]
+      · simp [Data.readOptional, Heap.read_alloc_same, Except.map]
+      · intro i hi
+        exact Nat.le_of_eq (Option.some.inj hi)
 
-private theorem batch_error (d : Data.BasicRef) (indices : Nat) (a : Data.Arrays)
-    (hd : d.Allocated a) (h : ¬ FieldsInBounds (d.read a) (a.indices indices)) :
-    (Data.batch d indices a).1 = .error .boundsError := by
-  obtain ⟨X, y, w, fields⟩ := d
-  obtain ⟨_, hy, hw⟩ := hd
-  by_cases bX : InBounds (a.matrix X) (a.indices indices)
-  · have hX := selectRows_ok _ _ bX
-    cases y with
-    | none =>
-      cases w with
-      | none => exact absurd ⟨bX, by simp [Data.BasicRef.read], by simp [Data.BasicRef.read]⟩ h
-      | some w =>
-        have hW := selectRows_error (a.vector w) (a.indices indices) (fun bW =>
-          h ⟨bX, by simp [Data.BasicRef.read], by simpa [Data.BasicRef.read] using bW⟩)
-        simp [Data.batch, Data.subDataset, Data.copyRows, Data.Arrays.allocIndices,
-          Data.Arrays.allocMatrix, hX, hW]
-    | some y =>
-      by_cases bY : InBounds (a.vector y) (a.indices indices)
-      · have hY := selectRows_ok _ _ bY
-        cases w with
-        | none =>
-          exact absurd ⟨bX, by simpa [Data.BasicRef.read] using bY, by simp [Data.BasicRef.read]⟩ h
-        | some w =>
-          have hW := selectRows_error (a.vector w) (a.indices indices) (fun bW =>
-            h ⟨bX, by simpa [Data.BasicRef.read] using bY, by simpa [Data.BasicRef.read] using bW⟩)
-          have hw : w ≠ a.next + 1 + 1 := by have := hw w rfl; omega
-          simp [Data.batch, Data.subDataset, Data.copyRows, Data.Arrays.allocIndices,
-            Data.Arrays.allocMatrix, Data.Arrays.allocVector, hX, hY, hW, hw]
-      · have hY := selectRows_error _ _ bY
-        simp [Data.batch, Data.subDataset, Data.copyRows, Data.Arrays.allocIndices,
-          Data.Arrays.allocMatrix, hX, hY]
-  · have hX := selectRows_error _ _ bX
-    simp [Data.batch, Data.subDataset, Data.Arrays.allocIndices, hX]
+private theorem copyRows_error {h : Heap (List JF)} {rows : List Int} {x : Option Addr}
+    {xs : Option (List JF)} (hr : Data.readOptional h x = .ok xs)
+    (hb : ¬ ∀ v, xs = some v → InBounds v rows) :
+    Data.copyRows h rows x = .error .boundsError := by
+  cases x with
+  | none =>
+    simp only [Data.readOptional, Except.ok.injEq] at hr
+    subst hr
+    exact absurd (by simp) hb
+  | some x =>
+    cases hx : h.read x with
+    | error e => simp [Data.readOptional, hx, Except.map] at hr
+    | ok v =>
+      simp only [Data.readOptional, hx, Except.map, Except.ok.injEq] at hr
+      subst hr
+      have hv : ¬ InBounds v rows := fun hv => hb (by rintro _ ⟨⟩; exact hv)
+      simp [Data.copyRows, hx, selectRows_error v rows hv, bind, Except.bind]
 
-private theorem batch_built (d : Data.BasicRef) (indices : Nat) (a : Data.Arrays)
-    (hd : d.Allocated a) (b : Data.SubDatasetRef) (after : Data.Arrays)
-    (h : Data.batch d indices a = (.ok b, after)) :
-    FieldsInBounds (d.read a) (a.indices indices) ∧ Built d indices a b after := by
-  by_cases hb : FieldsInBounds (d.read a) (a.indices indices)
-  · obtain ⟨b', after', h', built⟩ := batch_ok d indices a hd hb
-    rw [h] at h'
-    simp only [Prod.mk.injEq, Except.ok.injEq] at h'
+private theorem basic_read {d : Data.BasicRef} {a : Data.Arrays} {full : Basic}
+    (h : d.read a = .ok full) :
+    a.matrices.read d.X = .ok full.columns ∧ Data.readOptional a.vectors d.y = .ok full.y ∧
+      Data.readOptional a.vectors d.weights = .ok full.weights := by
+  simp only [Data.BasicRef.read, bind, Except.bind] at h
+  split at h
+  · simp at h
+  split at h
+  · simp at h
+  split at h
+  · simp at h
+  simp only [pure, Except.pure, Except.ok.injEq] at h
+  subst h
+  exact ⟨by assumption, by assumption, by assumption⟩
+
+/-- What a successful constructor call stores, and where. -/
+private structure Built (d : Data.BasicRef) (full : Basic) (rows : List Int) (a : Data.Arrays)
+    (b : Data.SubDatasetRef) (after : Data.Arrays) : Prop where
+  indices : after.indices.read b.indices = .ok rows
+  X : after.matrices.read b.X = .ok (rowsAt full.columns rows)
+  y : Data.readOptional after.vectors b.y = .ok (full.y.map (rowsAt · rows))
+  weights : Data.readOptional after.vectors b.weights = .ok (full.weights.map (rowsAt · rows))
+  freshIndices : a.indices.next ≤ b.indices
+  freshX : a.matrices.next ≤ b.X
+  freshY : ∀ y, b.y = some y → a.vectors.next ≤ y
+  freshWeights : ∀ w, b.weights = some w → a.vectors.next ≤ w
+  frameIndices : Frame a.indices after.indices
+  frameMatrices : Frame a.matrices after.matrices
+  frameVectors : Frame a.vectors after.vectors
+
+private theorem batch_ok {d : Data.BasicRef} {indices : Addr} {a : Data.Arrays} {full : Basic}
+    {rows : List Int} (hd : d.read a = .ok full) (hi : a.indices.read indices = .ok rows)
+    (h : FieldsInBounds full rows) :
+    ∃ b after, Data.batch d indices a = .ok (b, after) ∧ Built d full rows a b after := by
+  obtain ⟨hX, hy, hw⟩ := basic_read hd
+  obtain ⟨y, h₁, ey, ry, fy, frame₁, le₁⟩ := copyRows_ok hy h.2.1
+  obtain ⟨w, h₂, ew, rw, fw, frame₂, _⟩ := copyRows_ok (readOptional_frame frame₁ hw) h.2.2
+  refine ⟨⟨d, a.indices.next, a.matrices.next, y, w⟩,
+    ⟨(a.matrices.alloc (rowsAt full.columns rows)).2, h₂, (a.indices.alloc rows).2⟩, ?_, ?_⟩
+  · simp [Data.batch, Data.subDataset, hi, hX, selectRows_ok _ _ h.1, ey, ew, bind, Except.bind,
+      pure, Except.pure, Heap.alloc]
+  · exact {
+      indices := Heap.read_alloc_same _ _
+      X := Heap.read_alloc_same _ _
+      y := readOptional_frame frame₂ ry
+      weights := rw
+      freshIndices := Nat.le_refl _
+      freshX := Nat.le_refl _
+      freshY := fy
+      freshWeights := fun i hi => Nat.le_trans le₁ (fw i hi)
+      frameIndices := alloc_frame _ _
+      frameMatrices := alloc_frame _ _
+      frameVectors := fun x hx => (frame₂ x (Nat.lt_of_lt_of_le hx le₁)).trans (frame₁ x hx) }
+
+private theorem batch_error {d : Data.BasicRef} {indices : Addr} {a : Data.Arrays} {full : Basic}
+    {rows : List Int} (hd : d.read a = .ok full) (hi : a.indices.read indices = .ok rows)
+    (h : ¬ FieldsInBounds full rows) : Data.batch d indices a = .error .boundsError := by
+  obtain ⟨hX, hy, hw⟩ := basic_read hd
+  by_cases bX : InBounds full.columns rows
+  · by_cases bY : ∀ y, full.y = some y → InBounds y rows
+    · obtain ⟨y, h₁, ey, _, _, frame₁, _⟩ := copyRows_ok hy bY
+      have ew := copyRows_error (readOptional_frame frame₁ hw) (fun bW => h ⟨bX, bY, bW⟩)
+      simp [Data.batch, Data.subDataset, hi, hX, selectRows_ok _ _ bX, ey, ew, bind, Except.bind]
+    · simp [Data.batch, Data.subDataset, hi, hX, selectRows_ok _ _ bX, copyRows_error hy bY, bind,
+        Except.bind]
+  · simp [Data.batch, Data.subDataset, hi, hX, selectRows_error _ _ bX, bind, Except.bind]
+
+private theorem batch_built {d : Data.BasicRef} {indices : Addr} {a : Data.Arrays} {full : Basic}
+    {rows : List Int} (hd : d.read a = .ok full) (hi : a.indices.read indices = .ok rows)
+    {b : Data.SubDatasetRef} {after : Data.Arrays} (h : Data.batch d indices a = .ok (b, after)) :
+    FieldsInBounds full rows ∧ Built d full rows a b after := by
+  by_cases hb : FieldsInBounds full rows
+  · obtain ⟨b', after', h', built⟩ := batch_ok hd hi hb
+    simp only [h, Except.ok.injEq, Prod.mk.injEq] at h'
     obtain ⟨rfl, rfl⟩ := h'
     exact ⟨hb, built⟩
-  · have := batch_error d indices a hd hb
-    simp [h] at this
+  · simp [batch_error hd hi hb] at h
+
+private theorem built_read {d : Data.BasicRef} {full : Basic} {rows : List Int} {a : Data.Arrays}
+    {b : Data.SubDatasetRef} {after : Data.Arrays} (built : Built d full rows a b after) :
+    b.readBatch after = .ok ⟨rows.map Int.toNat, rowsAt full.columns rows,
+      full.y.map (rowsAt · rows), full.weights.map (rowsAt · rows)⟩ := by
+  simp [Data.SubDatasetRef.readBatch, built.indices, built.X, built.y, built.weights, bind,
+    Except.bind, pure, Except.pure]
 
 /-- Construction succeeds exactly when every present field has every index. The batch then
 reads the selected rows. -/
 def batch_fields : Prop :=
-  ∀ (d : Data.BasicRef) (indices : Nat) (a : Data.Arrays), d.Allocated a →
-    let full := d.read a
-    let rows := a.indices indices
+  ∀ (d : Data.BasicRef) (indices : Addr) (a : Data.Arrays) (full : Basic) (rows : List Int),
+    d.read a = .ok full → a.indices.read indices = .ok rows →
     (FieldsInBounds full rows →
-      ∃ b after, Data.batch d indices a = (.ok b, after) ∧
-        Data.sampleCount b after = rows.length ∧
-        getX (b.read after) = .ok (rowsAt full.columns rows) ∧
-        getTarget (b.read after) = .ok (full.y.map (rowsAt · rows)) ∧
-        getWeights (b.read after) = .ok (full.weights.map (rowsAt · rows))) ∧
-    (¬ FieldsInBounds full rows → (Data.batch d indices a).1 = .error .boundsError)
+      ∃ b after batch, Data.batch d indices a = .ok (b, after) ∧
+        Data.sampleCount b after = .ok rows.length ∧ b.readBatch after = .ok batch ∧
+        getX ⟨full, some batch⟩ = .ok (rowsAt full.columns rows) ∧
+        getTarget ⟨full, some batch⟩ = .ok (full.y.map (rowsAt · rows)) ∧
+        getWeights ⟨full, some batch⟩ = .ok (full.weights.map (rowsAt · rows))) ∧
+    (¬ FieldsInBounds full rows → Data.batch d indices a = .error .boundsError)
 
 theorem batch_fields_holds : batch_fields := by
-  intro d indices a hd
-  refine ⟨fun h => ?_, batch_error d indices a hd⟩
-  obtain ⟨b, after, hb, built⟩ := batch_ok d indices a hd h
-  refine ⟨b, after, hb, ?_, ?_, ?_, ?_⟩
-  · simp [Data.sampleCount, built.indices]
-  · simp [getX, Data.SubDatasetRef.read, Data.SubDatasetRef.readBatch, Data.BasicRef.read, built.X]
-  · simp [getTarget, Data.SubDatasetRef.read, Data.SubDatasetRef.readBatch, Data.BasicRef.read,
-      built.y]
-  · simp [getWeights, Data.SubDatasetRef.read, Data.SubDatasetRef.readBatch, Data.BasicRef.read,
-      built.weights]
+  intro d indices a full rows hd hi
+  refine ⟨fun h => ?_, batch_error hd hi⟩
+  obtain ⟨b, after, hb, built⟩ := batch_ok hd hi h
+  exact ⟨b, after, _, hb, by simp [Data.sampleCount, built.indices, Except.map],
+    built_read built, rfl, rfl, rfl⟩
 
 /-- Row `k` of each field is the full dataset's row at index `k`. -/
 private def Ordered (full : Basic) (indices : List Int) (batch : Batch) : Prop :=
@@ -490,125 +550,114 @@ private def Ordered (full : Basic) (indices : List Int) (batch : Batch) : Prop :
     ∀ w, full.weights = some w →
       ∃ rows, batch.weights = some rows ∧ (observation w i).isSome ∧ rows[k]? = observation w i
 
-private theorem built_ordered {d : Data.BasicRef} {indices : Nat} {a : Data.Arrays}
-    {b : Data.SubDatasetRef} {after : Data.Arrays}
-    (h : FieldsInBounds (d.read a) (a.indices indices)) (built : Built d indices a b after) :
-    Ordered (d.read a) (a.indices indices) (b.readBatch after) := by
+private theorem selected_ordered {full : Basic} {rows : List Int} (h : FieldsInBounds full rows) :
+    Ordered full rows ⟨rows.map Int.toNat, rowsAt full.columns rows, full.y.map (rowsAt · rows),
+      full.weights.map (rowsAt · rows)⟩ := by
   intro k i hi
-  have hm : i ∈ a.indices indices := List.mem_of_getElem? hi
-  refine ⟨h.1 i hm, ?_, ?_, ?_⟩
-  · have hX : (b.readBatch after).columns = rowsAt (d.read a).columns (a.indices indices) := built.X
-    rw [hX]
-    exact rowsAt_getElem? _ _ h.1 k i hi
+  have hm : i ∈ rows := List.mem_of_getElem? hi
+  refine ⟨h.1 i hm, rowsAt_getElem? _ _ h.1 k i hi, ?_, ?_⟩
   · intro y hy
-    refine ⟨rowsAt y (a.indices indices), ?_, h.2.1 y hy i hm, rowsAt_getElem? _ _ (h.2.1 y hy) k i hi⟩
-    simp only [Data.BasicRef.read] at hy
-    simp [Data.SubDatasetRef.readBatch, built.y, hy]
+    exact ⟨rowsAt y rows, by simp [hy], h.2.1 y hy i hm, rowsAt_getElem? _ _ (h.2.1 y hy) k i hi⟩
   · intro w hw
-    refine ⟨rowsAt w (a.indices indices), ?_, h.2.2 w hw i hm, rowsAt_getElem? _ _ (h.2.2 w hw) k i hi⟩
-    simp only [Data.BasicRef.read] at hw
-    simp [Data.SubDatasetRef.readBatch, built.weights, hw]
+    exact ⟨rowsAt w rows, by simp [hw], h.2.2 w hw i hm, rowsAt_getElem? _ _ (h.2.2 w hw) k i hi⟩
 
 def batch_order : Prop :=
-  ∀ (d : Data.BasicRef) (a : Data.Arrays), d.Allocated a →
-    (∀ indices b after, Data.batch d indices a = (.ok b, after) →
-      Ordered (d.read a) (a.indices indices) (b.readBatch after)) ∧
-    ∀ (R : Type) (rand : Nat → Int → Data.Effect R (List Int)) (size : Int) (rng rng' : R) b after,
-      Data.batchWithRNG rand d size (rng, a) = (.ok b, (rng', after)) →
-      ∃ drawn, rand (a.matrix d.X).length size rng = (.ok drawn, rng') ∧
-        after.indices b.indices = drawn ∧ Ordered (d.read a) drawn (b.readBatch after)
+  ∀ (d : Data.BasicRef) (a : Data.Arrays) (full : Basic), d.read a = .ok full →
+    (∀ indices rows b after, a.indices.read indices = .ok rows →
+      Data.batch d indices a = .ok (b, after) →
+      ∃ batch, b.readBatch after = .ok batch ∧ Ordered full rows batch) ∧
+    ∀ (R : Type) (rand : Nat → Int → R → Jl (List Int × R)) (rng next : R) (size : Int) b after,
+      Data.batchWithRNG rand rng d size a = .ok (b, next, after) →
+      ∃ drawn batch, rand full.columns.length size rng = .ok (drawn, next) ∧
+        after.indices.read b.indices = .ok drawn ∧ b.readBatch after = .ok batch ∧
+        Ordered full drawn batch
 
 theorem batch_order_holds : batch_order := by
-  intro d a hd
-  refine ⟨fun indices b after h => ?_, ?_⟩
-  · obtain ⟨hb, built⟩ := batch_built d indices a hd b after h
-    exact built_ordered hb built
-  · intro R rand size rng rng' b after h
-    simp only [Data.batchWithRNG] at h
-    cases hr : rand (a.matrix d.X).length size rng with
-    | mk out next =>
-      cases out with
-      | error e => simp [hr] at h
-      | ok drawn =>
-        simp only [hr, Prod.mk.injEq] at h
-        obtain ⟨hout, rfl, hafter⟩ := h
-        have hd' : d.Allocated (a.allocIndices drawn).2 := by
-          obtain ⟨h1, h2, h3⟩ := hd
-          refine ⟨?_, fun y hy => ?_, fun w hw => ?_⟩
-          · simp only [Data.Arrays.allocIndices]; omega
-          · have := h2 y hy; simp only [Data.Arrays.allocIndices]; omega
-          · have := h3 w hw; simp only [Data.Arrays.allocIndices]; omega
-        obtain ⟨hb, built⟩ := batch_built d (a.allocIndices drawn).1 (a.allocIndices drawn).2 hd' b
-          after (Prod.ext hout hafter)
-        have hrows : (a.allocIndices drawn).2.indices (a.allocIndices drawn).1 = drawn := by
-          simp [Data.Arrays.allocIndices]
-        have ordered := built_ordered hb built
-        have same : d.read (a.allocIndices drawn).2 = d.read a := rfl
-        rw [hrows, same] at ordered
-        exact ⟨drawn, rfl, by rw [built.indices, hrows], ordered⟩
+  intro d a full hd
+  constructor
+  · intro indices rows b after hi h
+    obtain ⟨hb, built⟩ := batch_built hd hi h
+    exact ⟨_, built_read built, selected_ordered hb⟩
+  · intro R rand rng next size b after h
+    simp only [Data.batchWithRNG, (basic_read hd).1, bind, Except.bind] at h
+    split at h
+    · simp at h
+    rename_i drawn hr
+    split at h
+    · simp at h
+    rename_i built hbatch
+    simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl, rfl⟩ := h
+    have hd' : d.read { a with indices := (a.indices.alloc drawn.1).2 } = .ok full := hd
+    obtain ⟨hb, built⟩ := batch_built hd' (Heap.read_alloc_same _ _) hbatch
+    exact ⟨drawn.1, _, hr, built.indices, built_read built, selected_ordered hb⟩
 
-/-- The same contents at every address that `keep` selects. -/
-private def SameAt (keep : Nat → Prop) (a b : Data.Arrays) : Prop :=
-  ∀ i, keep i → a.matrix i = b.matrix i ∧ a.vector i = b.vector i ∧ a.indices i = b.indices i
+/-- `later` can differ from `after` only in arrays that existed in `before`. -/
+private def OnlyOldChanged (before after later : Data.Arrays) : Prop :=
+  (∀ x, before.matrices.next ≤ x → later.matrices.cells x = after.matrices.cells x) ∧
+  (∀ x, before.vectors.next ≤ x → later.vectors.cells x = after.vectors.cells x) ∧
+  ∀ x, before.indices.next ≤ x → later.indices.cells x = after.indices.cells x
 
-/-- The batch and the full dataset share no array. In the first clause, `later` can differ from
-the constructor's result in every array that existed before the call, such as the caller's
-indices. In the second, it can differ in every array of the batch. -/
+/-- `later` can differ from `after` only in arrays that did not exist in `before`. -/
+private def OnlyNewChanged (before after later : Data.Arrays) : Prop :=
+  (∀ x, x < before.matrices.next → later.matrices.cells x = after.matrices.cells x) ∧
+  (∀ x, x < before.vectors.next → later.vectors.cells x = after.vectors.cells x) ∧
+  ∀ x, x < before.indices.next → later.indices.cells x = after.indices.cells x
+
+/-- The batch shares no array with the full dataset or with the caller's indices. -/
 def batch_independent : Prop :=
-  ∀ (d : Data.BasicRef) (indices : Nat) (a : Data.Arrays) b after,
-    d.Allocated a → indices < a.next → Data.batch d indices a = (.ok b, after) →
-    (∀ later, SameAt (a.next ≤ ·) later after →
-      later.indices b.indices = a.indices indices ∧ b.readBatch later = b.readBatch after) ∧
-    ∀ later, SameAt (· < a.next) later after →
-      d.read later = d.read a ∧ later.indices indices = a.indices indices
+  ∀ (d : Data.BasicRef) (indices : Addr) (a : Data.Arrays) (full : Basic) (rows : List Int) b after,
+    d.read a = .ok full → a.indices.read indices = .ok rows →
+    Data.batch d indices a = .ok (b, after) →
+    (∀ later, OnlyOldChanged a after later →
+      later.indices.read b.indices = .ok rows ∧ b.readBatch later = b.readBatch after) ∧
+    ∀ later, OnlyNewChanged a after later →
+      d.read later = .ok full ∧ later.indices.read indices = .ok rows
+
+private theorem readOptional_congr {A : Type} {h k : Heap A} {x : Option Addr}
+    (same : ∀ i, x = some i → h.cells i = k.cells i) :
+    Data.readOptional h x = Data.readOptional k x := by
+  cases x with
+  | none => rfl
+  | some x => simp [Data.readOptional, Heap.read, same x rfl]
 
 theorem batch_independent_holds : batch_independent := by
-  intro d indices a b after hd hi h
-  obtain ⟨_, built⟩ := batch_built d indices a hd b after h
+  intro d indices a full rows b after hd hi h
+  obtain ⟨_, built⟩ := batch_built hd hi h
   constructor
-  · intro later same
-    have hindices := (same _ built.freshIndices).2.2
-    refine ⟨by rw [hindices, built.indices], ?_⟩
-    have hy : b.y.map later.vector = b.y.map after.vector := by
-      cases hy : b.y with
-      | none => rfl
-      | some y => simp [(same y (built.freshY y hy)).2.1]
-    have hw : b.weights.map later.vector = b.weights.map after.vector := by
-      cases hw : b.weights with
-      | none => rfl
-      | some w => simp [(same w (built.freshWeights w hw)).2.1]
-    simp [Data.SubDatasetRef.readBatch, hindices, (same _ built.freshX).1, hy, hw]
-  · intro later same
-    have old : ∀ i, i < a.next → later.matrix i = a.matrix i ∧ later.vector i = a.vector i ∧
-        later.indices i = a.indices i := fun i hi => by
-      obtain ⟨m, v, n⟩ := same i hi
-      obtain ⟨m', v', n'⟩ := built.frame i hi
-      exact ⟨m.trans m', v.trans v', n.trans n'⟩
-    refine ⟨?_, (old _ hi).2.2⟩
-    obtain ⟨hX, hY, hW⟩ := hd
-    have hy : d.y.map later.vector = d.y.map a.vector := by
-      cases hy : d.y with
-      | none => rfl
-      | some y => simp [(old y (hY y hy)).2.1]
-    have hw : d.weights.map later.vector = d.weights.map a.vector := by
-      cases hw : d.weights with
-      | none => rfl
-      | some w => simp [(old w (hW w hw)).2.1]
-    simp [Data.BasicRef.read, (old _ hX).1, hy, hw]
+  · intro later ⟨sameX, sameV, sameI⟩
+    have hI : later.indices.read b.indices = after.indices.read b.indices := by
+      simp [Heap.read, sameI _ built.freshIndices]
+    have hX : later.matrices.read b.X = after.matrices.read b.X := by
+      simp [Heap.read, sameX _ built.freshX]
+    have hY := readOptional_congr (x := b.y) fun i hi => sameV i (built.freshY i hi)
+    have hW := readOptional_congr (x := b.weights) fun i hi => sameV i (built.freshWeights i hi)
+    exact ⟨hI.trans built.indices, by simp only [Data.SubDatasetRef.readBatch, hI, hX, hY, hW]⟩
+  · intro later ⟨sameX, sameV, sameI⟩
+    obtain ⟨hX, hy, hw⟩ := basic_read hd
+    have frameX : Frame a.matrices later.matrices := fun x hx =>
+      (sameX x hx).trans (built.frameMatrices x hx)
+    have frameV : Frame a.vectors later.vectors := fun x hx =>
+      (sameV x hx).trans (built.frameVectors x hx)
+    have frameI : Frame a.indices later.indices := fun x hx =>
+      (sameI x hx).trans (built.frameIndices x hx)
+    refine ⟨?_, read_frame frameI hi⟩
+    rw [← hd]
+    simp only [Data.BasicRef.read, read_frame frameX hX, readOptional_frame frameV hy,
+      readOptional_frame frameV hw, hX, hy, hw]
 
-/-- Two samples with a target, and the indices `[2, 1, 2]` at address 2. -/
+/-- Two samples with a target, and the indices `[2, 1, 2]`. -/
 private def exampleArrays : Data.Arrays where
-  next := 3
-  matrix := fun _ => [[.fin 10], [.fin 20]]
-  vector := fun _ => [.fin 1, .fin 2]
-  indices := fun _ => [2, 1, 2]
+  matrices := (Heap.empty.alloc [[.fin 10], [.fin 20]]).2
+  vectors := (Heap.empty.alloc [.fin 1, .fin 2]).2
+  indices := (Heap.empty.alloc [2, 1, 2]).2
 
-private def exampleRef : Data.BasicRef := ⟨0, some 1, none, witnessDataset.full⟩
+private def exampleRef : Data.BasicRef := ⟨0, some 0, none, witnessDataset.full⟩
 
-example : exampleRef.Allocated exampleArrays ∧ 2 < exampleArrays.next ∧
-    FieldsInBounds (exampleRef.read exampleArrays) (exampleArrays.indices 2) := by
-  refine ⟨⟨by decide, by simp [exampleRef, exampleArrays], by simp [exampleRef]⟩, by decide, ?_⟩
-  simp [FieldsInBounds, InBounds, observation, exampleRef, exampleArrays, Data.BasicRef.read]
+example : ∃ full, exampleRef.read exampleArrays = .ok full ∧
+    exampleArrays.indices.read 0 = .ok [2, 1, 2] ∧ FieldsInBounds full [2, 1, 2] := by
+  refine ⟨_, rfl, rfl, ?_⟩
+  simp [FieldsInBounds, InBounds, observation]
 
 /-- An explicitly provided index vector makes the batched and unbatched
 four-argument calls indistinguishable. -/
