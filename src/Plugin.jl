@@ -306,6 +306,19 @@ function tournament_cost_multiplier(_, ::AbstractPlugin, member, options)
 end
 
 """
+    log_tournament_cost_multiplier(state, plugin, member, options) -> Real
+
+Logarithm of [`tournament_cost_multiplier`](@ref), which is what tournaments use to
+compare candidates. Defaults to `log(tournament_cost_multiplier(...))`. Define it directly
+if the multiplier itself can overflow.
+
+!!! warning "Experimental"
+"""
+function log_tournament_cost_multiplier(state, plugin::AbstractPlugin, member, options)
+    return log(tournament_cost_multiplier(state, plugin, member, options))
+end
+
+"""
     MutationAcceptanceContext{P,N,C}
 
 Read-only bundle of per-mutation observations passed to

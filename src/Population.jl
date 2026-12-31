@@ -11,7 +11,7 @@ using ..CoreModule:
     LOSS_TYPE,
     init_member,
     resolve_init_member,
-    tournament_cost_multiplier,
+    log_tournament_cost_multiplier,
     use_batching
 using ..LossFunctionsModule: eval_cost, update_baseline_loss!
 using ..MutationFunctionsModule: gen_random_tree
@@ -181,6 +181,18 @@ function best_of_sample(
     )
     return _best_of_sample(pop.members, idxs, options; plugin_states)
 end
+"""
+    _penalized_cost(cost, log_multiplier)
+
+A number that sorts costs in the same order as `cost * exp(log_multiplier)`, without
+overflowing. It maps the logarithm of the product's size to a positive number, using an
+increasing function that is cheap to compute, and restores the sign of `cost`.
+"""
+@inline function _penalized_cost(cost, log_multiplier)
+    log_size = log(abs(1.0 * cost)) + log_multiplier
+    size = log_size > 0 ? 1 + log_size : 1 / (1 - log_size)
+    return copysign(size, cost)
+end
 function _best_of_sample(
     members::Vector{P}, idxs::Vector{Int}, options::AbstractOptions; plugin_states::Tuple
 ) where {T,L,N,P<:AbstractPopMember{T,L,N}}
@@ -188,10 +200,10 @@ function _best_of_sample(
     n = length(idxs)  # == tournament_selection_n
     function adjusted_cost(i)
         member = members[idxs[i]]
-        multipliers = strictmap(options.plugins, plugin_states) do plugin, pstate
-            return L(tournament_cost_multiplier(pstate, plugin, member, options))
+        log_multipliers = strictmap(options.plugins, plugin_states) do plugin, pstate
+            return log_tournament_cost_multiplier(pstate, plugin, member, options)
         end
-        L(member.cost) * prod(multipliers)
+        return _penalized_cost(member.cost, sum(log_multipliers; init=0.0))
     end
 
     # First, decide what place we take (usually 1st place wins):
@@ -207,7 +219,7 @@ function _best_of_sample(
         best_i
     else
         # Then, find the member that won that place, given their fitness:
-        bottomk_fast(L[adjusted_cost(i) for i in 1:n], tournament_winner)[2][end]
+        bottomk_fast([adjusted_cost(i) for i in 1:n], tournament_winner)[2][end]
     end
     return members[idxs[chosen_idx]]
 end
