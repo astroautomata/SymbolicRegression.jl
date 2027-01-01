@@ -1,0 +1,31 @@
+name: Lean model update
+
+on: pull_request
+
+permissions:
+  contents: read
+
+jobs:
+  lean-model-diff:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require a Lean update alongside Julia source changes
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          range="$BASE...$HEAD"
+          source_files=$(git diff --no-renames --name-only "$range" -- 'src/*.jl' 'ext/*.jl')
+          if [[ -z "$source_files" ]]; then
+            exit 0
+          fi
+          model_files=$(git diff --no-renames --name-only "$range" -- 'test/lean/SymReg/*.lean')
+          if [[ -z "$model_files" ]]; then
+            echo '::error::Julia source changed. Update the corresponding definitions or proofs in test/lean/SymReg/ in this PR.'
+            exit 1
+          fi
