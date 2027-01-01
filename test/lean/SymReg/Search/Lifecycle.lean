@@ -4,7 +4,7 @@ namespace SymReg.Search
 open DynExpr
 open SymReg.HofMig
 
-/-- Head-loop state, `src/SearchUtils.jl:887-897`. Outputs have independent halls and
+/-- Head-loop state, `src/SearchUtils.jl:831-841`. Outputs have independent halls and
 budgets; stopping exits the single shared while loop. -/
 structure HeadState where
   outputs : List OutputState

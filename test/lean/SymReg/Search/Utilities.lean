@@ -301,37 +301,7 @@ def drainStop (s : ExternalStop) (events : List PollRead)
     (queued : List UInt8) : ExternalStop × List UInt8 :=
   (s, (checkStopFD s events queued).2)
 
-/-- `src/SearchUtils.jl:699-719`. Histories retain the newest maxRecordings checks. -/
-structure Monitor where
-  history : List Bool
-  maxRecordings : Nat
-  startReporting : Nat
-  window : Nat
-  deriving DecidableEq, Repr
-
-def recordChannel (m : Monitor) (ready : Bool) : Monitor :=
-  let history := m.history ++ [ready]
-  { m with history := if history.length > m.maxRecordings then history.tail else history }
-
--- Source: src/SearchUtils.jl:714-719.
--- function estimate_work_fraction(monitor::ResourceMonitor)::Float64
---     if length(monitor.population_ready) <= monitor.start_reporting_at
---         return 0.0
---     end
---     return mean(monitor.population_ready[(end - (monitor.window_size - 1)):end])
--- end
-def estimateWork (m : Monitor) : Jl JF :=
-  if m.history.length ≤ m.startReporting then .ok (.fin 0)
-  else if m.window > m.history.length then .error .boundsError
-  else
-    let recent := m.history.drop (m.history.length - m.window)
-    let f64 := SymReg.Loss.LossPrecision.round .float64
-    .ok (f64 (f64 (.fin ((recent.filter id).length : Rat)) / f64 (.fin (recent.length : Rat))))
-
-/-- `src/SearchUtils.jl:721-738` returns an empty load string on every branch. -/
-def loadString (_occupation : JF) (_mode : Parallelism) : String := ""
-
-/-- `src/SearchUtils.jl:740-772,775-802` and `src/SymbolicRegression.jl:1267-1271`.
+/-- `src/SearchUtils.jl:691-720,723-746` and `src/SymbolicRegression.jl:1267-1271`.
 Terminal rendering is an arbitrary callback; these are the supplied arithmetic values. -/
 def progressIterations (totalCycles outputs populations : Nat) (remaining : List Nat) : Nat :=
   (totalCycles * outputs - remaining.sum) / populations
@@ -343,7 +313,7 @@ def progressPercent (totalCycles outputs : Nat) (remaining : List Nat) : JF :=
 def averageSpeed (speeds : List JF) : JF :=
   SymReg.Loss.sumF speeds / .fin (speeds.length : Rat)
 
--- Source: src/SearchUtils.jl:1015-1029.
+-- Source: src/SearchUtils.jl:959-973.
 -- cycles_elapsed = total_cycles - cycles_remaining
 -- fraction_elapsed = 1.0f0 * cycles_elapsed / total_cycles
 -- in_warmup_period = fraction_elapsed <= options.warmup_maxsize_by

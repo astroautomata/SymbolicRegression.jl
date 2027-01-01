@@ -128,7 +128,7 @@ inductive PopulationStorage where
   | matrix (values : PopulationMatrix)
   deriving DecidableEq, Repr
 
--- Source: src/SearchUtils.jl:832-839.
+-- Source: src/SearchUtils.jl:776-783.
 -- function get_population(
 --     pops::Vector{Vector{P}}; out::Int, pop::Int
 -- )::P where {P<:Population}
@@ -173,7 +173,7 @@ def formatOutput (pops : List (List (List Member))) (halls : List Hof)
   else .ok (HallOutput.vector halls)
   pure (if returnState then .state ⟨.vectors pops, output⟩ else .halls output)
 
--- Source: src/HallOfFame.jl:111-115; src/SearchUtils.jl:821-830.
+-- Source: src/HallOfFame.jl:111-115; src/SearchUtils.jl:765-774.
 -- function Base.copy(hof::HallOfFame)
 --     return HallOfFame(
 --         [copy(member) for member in hof.members], [exists for exists in hof.exists]
@@ -228,7 +228,7 @@ def copyPopulation (members : List Member) (next : Nat) : PopulationCopy :=
   let (members', next') := copyMembers members (next + 1)
   ⟨next, members', next'⟩
 
--- Source: src/SearchUtils.jl:840-844.
+-- Source: src/SearchUtils.jl:784-788.
 -- function load_saved_population(saved_state; out::Int, pop::Int)
 --     saved_pop = get_population(saved_state[1]; out=out, pop=pop)
 --     return copy(saved_pop)
@@ -367,7 +367,7 @@ def mergeResult (h : Hof) (reply : Reply) (maxsize fresh : Nat)
   updateManyChecked afterPop ((reply.bestSeen.slots.filter Slot.exists).map Slot.member)
     maxsize supply compute check
 
-/-- `construct_datasets`, `src/SearchUtils.jl:1031-1073` extends the existing loss dataset
+/-- `construct_datasets`, `src/SearchUtils.jl:975-1017` extends the existing loss dataset
 projection with names, units and extra information. X columns are shared across outputs. -/
 structure SearchDataset where
   data : SymReg.Loss.Basic
@@ -442,7 +442,7 @@ def reshapeWeights (outputs samples : Nat) (flat : List JF) : Jl (List (List JF)
 def infoDump (outputs : Nat) (save : Bool) (verbosity : Int) : List Nat × Bool :=
   (if save then List.range outputs else [], decide (verbosity > 0))
 
-/-- File naming and two writes, `src/SearchUtils.jl:914-960`.
+/-- File naming and two writes, `src/SearchUtils.jl:858-904`.
 Rendering expressions and filesystem effects are arbitrary supplied services. -/
 def saveFileNames (outputs j : Nat) : List String :=
   let name := if outputs > 1 then "hall_of_fame_output" ++ (j + 1).repr ++ ".csv"
@@ -455,12 +455,12 @@ structure FrontierCache where
   deriving DecidableEq, Repr
 
 /-- Each entry records the hall's object identity, cost, loss and complexity;
-`src/SearchUtils.jl:963-1007`. JF structural equality models `isequal` (including NaN). -/
+`src/SearchUtils.jl:907-951`. JF structural equality models `isequal` (including NaN). -/
 def saveFrontier (cache : FrontierCache) (entries : List (Nat × JF × JF × Int)) :
     Bool × FrontierCache :=
   if !cache.saved || cache.entries != entries then (true, ⟨entries, true⟩) else (false, cache)
 
-/-- Guess shape rules, `src/SearchUtils.jl:1177-1192`. -/
+/-- Guess shape rules, `src/SearchUtils.jl:1121-1136`. -/
 inductive Guesses (α : Type) where
   | flat (values : List α) | nested (values : List (List α))
 
@@ -471,7 +471,7 @@ def normalizeGuesses {α : Type} (g : Guesses α) (outputs : Nat) : Jl (List (Li
   | .nested gs => if gs.length = outputs then .ok gs else .error (.assertionError "guesses")
 
 /-- `_parse_guess_expression`, `parse_guesses`, `_parse_guesses_impl`,
-`src/SearchUtils.jl:1075-1175`. Expression parsing, type inference, metadata stripping and
+`src/SearchUtils.jl:1019-1119`. Expression parsing, type inference, metadata stripping and
 constant optimization are supplied services; oversized seeds are warned about and retained. -/
 def parseGuessLists {α : Type} (guesses : Guesses α) (outputs maxsize : Nat)
     (parse : Nat → α → Jl Member) (optimize strip : Member → Member)
@@ -482,7 +482,7 @@ def parseGuessLists {α : Type} (guesses : Guesses α) (outputs maxsize : Nat)
     let member := strip (if shouldOptimize then optimize member else member)
     pure (member, decide (member.complexity > maxsize))
 
-/-- Template-guess guard, `src/SearchUtils.jl:1085-1099`.
+/-- Template-guess guard, `src/SearchUtils.jl:1029-1043`.
 Regex word matching and active function-key membership are supplied Bool inputs. -/
 def templateGuessAllowed (activeNameMatches : List Bool) : Jl Unit :=
   if activeNameMatches.any id then .error (.argumentError "use placeholders") else .ok ()

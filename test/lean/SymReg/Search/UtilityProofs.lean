@@ -443,62 +443,6 @@ example : (⟨true, -1, 0, 0⟩ : ExternalStop).requested = true := rfl
 example : 0 ≤ (3 : Int) ∧ (20000000 : UInt64) - 0 ≥ 20000000 ∧
     PollRead.noPollResult ≠ .success := by decide
 
- def monitor_capacity : Prop := ∀ (m : Monitor) (ready : Bool),
-  m.history.length ≤ m.maxRecordings →
-  (recordChannel m ready).history =
-    (m.history ++ [ready]).drop (m.history.length + 1 - m.maxRecordings)
- theorem monitor_capacity_holds : monitor_capacity := by
-  intro m ready hh
-  unfold recordChannel
-  dsimp only
-  split
-  · rename_i hover
-    have hd : m.history.length + 1 - m.maxRecordings = 1 := by simp at hover; omega
-    rw [hd]
-    cases m.history <;> rfl
-  · rename_i hfit
-    have hd : m.history.length + 1 - m.maxRecordings = 0 := by simp at hfit; omega
-    simp [hd]
-example : (⟨[], 1, 0, 1⟩ : Monitor).history.length ≤ 1 := by decide
-
-def monitor_window : Prop := ∀ (m : Monitor) (past recent : List Bool),
-  m.history.length > m.startReporting → m.history = past ++ recent →
-  recent.length = m.window →
-  let f64 := SymReg.Loss.LossPrecision.round .float64
-  estimateWork m = .ok (f64 (f64 (.fin (recent.countP id : Rat)) / f64 (.fin (m.window : Rat))))
-
-theorem monitor_window_holds : monitor_window := by
-  intro m past recent hs hh hw
-  have hlength : m.history.length = past.length + m.window := by rw [hh, List.length_append, hw]
-  have hstart : ¬ m.history.length ≤ m.startReporting := by omega
-  have hwindow : ¬ m.window > m.history.length := by omega
-  have hdrop : m.history.length - m.window = past.length := by omega
-  rw [estimateWork, ite_eq_right hstart, ite_eq_right hwindow, hdrop, hh, List.drop_append_length]
-  simp only [List.countP_eq_length_filter, hw]
-
-def monitor_startup : Prop :=
-  (∀ (m : Monitor), m.history.length ≤ m.startReporting → estimateWork m = .ok (.fin 0)) ∧
-  (∀ (past : List Bool) (capacity : Nat),
-    estimateWork ⟨past ++ [true], capacity, past.length, 1⟩ = .ok (.fin 1))
-
-theorem monitor_startup_holds : monitor_startup := by
-  constructor
-  · intro m hh
-    simp [estimateWork, hh]
-  · intro past capacity
-    have he := monitor_window_holds ⟨past ++ [true], capacity, past.length, 1⟩ past [true]
-      (by simp) rfl rfl
-    refine he.trans ?_
-    change (Except.ok (SymReg.Loss.LossPrecision.round .float64
-      (SymReg.Loss.LossPrecision.round .float64 (.fin 1) /
-        SymReg.Loss.LossPrecision.round .float64 (.fin 1))) : Jl JF) = .ok (.fin 1)
-    decide +kernel
-
-example : (⟨[], 1, 0, 1⟩ : Monitor).history.length ≤ 0 := by decide
-example : let m : Monitor := ⟨[true, false], 2, 0, 2⟩
-  m.history.length > m.startReporting ∧ m.history = [] ++ [true, false] ∧
-    ([true, false] : List Bool).length = m.window := by decide
-
  def progress_complete : Prop := ∀ (n p outputs : Nat), p > 0 →
   progressIterations (n * p) outputs p (List.replicate outputs 0) = n * outputs
  theorem progress_complete_holds : progress_complete := by
