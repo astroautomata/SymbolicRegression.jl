@@ -4,7 +4,13 @@ priority: "P3"
 kind: "wrong-result"
 area: "Population"
 files: ["src/Population.jl", "src/Plugin.jl"]
-functions: ["best_of_sample", "_best_of_sample", "log_tournament_cost_multiplier", "tournament_cost_multiplier"]
+functions:
+  [
+    "best_of_sample",
+    "_best_of_sample",
+    "log_tournament_cost_multiplier",
+    "tournament_cost_multiplier",
+  ]
 summary: |-
   A custom tournament-cost multiplier that runs a nested tournament on the same task can make the outer tournament return a population member outside its original sample.
 likelihood: |-
