@@ -101,6 +101,7 @@ MutationEvent
 
 ```@docs
 tournament_cost_multiplier
+log_tournament_cost_multiplier
 mutation_acceptance_multiplier
 ```
 

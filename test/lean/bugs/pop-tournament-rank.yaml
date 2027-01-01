@@ -57,7 +57,7 @@ expected: |-
 promised_by: |-
   Valid k means there are at least k input positions to return; tournament ranks must refer to real distinct positions.
 cause: |-
-  src/Population.jl:210-212; src/Utils.jl:97-131: An invalid member's `Inf` cost never displaces a sentinel, so a repeated index can win the wrong rank.
+  src/Population.jl:191-195,220-224; src/Utils.jl:97-131: An invalid member's `Inf` cost stays `Inf` at zero log penalty and never displaces a sentinel, so a repeated index can win the wrong rank.
   src/Utils.jl:97-131: An `Inf` entry leaves a fabricated duplicate index in the result.
 possible_fix: "Track occupied slots explicitly and use a defined order for nonfinite costs."
 duplicates:

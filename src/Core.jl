@@ -111,6 +111,7 @@ using .PluginModule:
     on_mutation_end!,
     init_member,
     tournament_cost_multiplier,
+    log_tournament_cost_multiplier,
     mutation_acceptance_multiplier,
     MutationAcceptanceContext,
     fork_plugin_state,

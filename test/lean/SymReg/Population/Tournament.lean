@@ -3,14 +3,14 @@ import DynExpr.Runtime.Errors
 import SymReg.Loss.Core
 
 /-!
-Model of tournament selection in `src/Population.jl` (SymbolicRegression.jl `upstream/master`
-daae84e5): `_sample_indices!`, `get_tournament_selection_weights`, the `StatsBase.sample`
+Model of tournament selection in `src/Population.jl`:
+`_sample_indices!`, `get_tournament_selection_weights`, the `StatsBase.sample`
 call that draws the tournament place, `bottomk_fast` (`src/Utils.jl:97-131`) and
 `_best_of_sample` / `best_of_sample`.
 
-Costs are `Float64` values modelled by DE's `JF` (NaN and infinities matter here). The
-selection weights are modelled with exact rational arithmetic (no rounding). Random draws are
-abstract streams quantified over in every property.
+Costs use `JF`, with exact finite arithmetic and IEEE nonfinite cases. Rounding
+of `log`, the other scoring operations, and selection weights is not modelled.
+Random draws are abstract streams quantified over in every property.
 -/
 
 namespace SymReg.Population
@@ -19,7 +19,7 @@ open DynExpr
 /-! ## Float comparisons -/
 
 /-- Julia `<` on `Float64` (IEEE): every comparison involving NaN is false. Used by
-`src/Population.jl:207` and `src/Utils.jl:117,122`. -/
+`src/Population.jl:217` and `src/Utils.jl:117,122`. -/
 def flt : JF → JF → Bool
   | .nan, _ => false
   | _, .nan => false
@@ -30,7 +30,7 @@ def flt : JF → JF → Bool
   | .fin _, .posInf => true
   | .posInf, _ => false
 
-/-- Julia `isless` on `Float64`, the default order of `sortperm` (`src/Population.jl:254`):
+/-- Julia `isless` on `Float64`, the default order of `sortperm` (`src/Population.jl:266`):
 the IEEE order with NaN after every other value. -/
 def isless : JF → JF → Bool
   | .nan, _ => false
@@ -539,93 +539,263 @@ def bottomk (k : Nat) (x : List JF) : List (JF × Nat) :=
 
 /-! ## `_best_of_sample` and `best_of_sample` -/
 
-/-- Base `prod` on a tuple of Float32/64 multipliers; the empty tuple returns
-the integer identity, which promotes to the loss type for the final multiply. -/
-def prodJF (precision : Loss.LossPrecision) : List JF → JF
-  | [] => .fin 1
-  | x :: xs => xs.foldl (fun a b => precision.round (a * b)) x
+private def jfAbs : JF → JF
+  | .fin q => .fin q.abs
+  | .nan => .nan
+  | _ => .posInf
 
-private def collectMultipliers {M W : Type} (precision : Loss.LossPrecision) (member : M) :
-    List (M → W → Jl JF × W) → W → Jl (List JF) × W
+/-- Only the positive finite branch of `log` calls the supplied kernel. -/
+private def logNonnegative (log : Rat → Rat) : JF → JF
+  | .fin q => if q = 0 then .negInf else .fin (log q)
+  | x => x
+
+/-
+-- Source: src/Plugin.jl:317-319
+function log_tournament_cost_multiplier(state, plugin::AbstractPlugin, member, options)
+    return log(tournament_cost_multiplier(state, plugin, member, options))
+end
+-/
+def defaultLogTournament {M W : Type} (log : Rat → Rat)
+    (multiplier : M → W → Jl JF × W) (member : M) (w : W) : Jl JF × W :=
+  let (result, next) := multiplier member w
+  (result.bind (fun x =>
+    if flt x (.fin 0) then
+      .error (.domainError "log was called with a negative real argument but will only return a complex result if called with a complex argument. Try log(Complex(x)).")
+    else .ok (logNonnegative log x)), next)
+
+private def penaltyMagnitude (s : JF) : JF :=
+  if flt (.fin 0) s then .fin 1 + s else .fin 1 / (.fin 1 - s)
+
+/-
+-- Source: src/Population.jl:191-195
+@inline function _penalized_cost(cost, log_multiplier)
+    log_size = log(abs(1.0 * cost)) + log_multiplier
+    size = log_size > 0 ? 1 + log_size : 1 / (1 - log_size)
+    return copysign(size, cost)
+end
+-/
+def penalizedCost (log : Rat → Rat) (cost logMultiplier : JF) : JF :=
+  let s := logNonnegative log (jfAbs (JF.fin 1 * cost)) + logMultiplier
+  let size := jfAbs (penaltyMagnitude s)
+  if flt cost (.fin 0) then -size else size
+
+def sumLogMultipliers (values : List JF) : JF :=
+  values.foldl (· + ·) (.fin 0)
+
+private def collectLogMultipliers {M W P S : Type} (hook : P → S → M → W → Jl JF × W)
+    (member : M) : List (P × S) → W → Jl (List JF) × W
   | [], w => (.ok [], w)
-  | hook :: rest, w =>
-    match hook member w with
+  | (plugin, state) :: rest, w =>
+    match hook plugin state member w with
     | (.error e, w') => (.error e, w')
     | (.ok x, w') =>
-      let value := precision.round x
-      let (tail, w'') := collectMultipliers precision member rest w'
-      (tail.map (value :: ·), w'')
+      let (tail, w'') := collectLogMultipliers hook member rest w'
+      (tail.map (x :: ·), w'')
 
--- Source: src/Population.jl:189-195
--- function adjusted_cost(i)
---     member = members[idxs[i]]
---     multipliers = strictmap(options.plugins, plugin_states) do plugin, pstate
---         return L(tournament_cost_multiplier(pstate, plugin, member, options))
---     end
---     L(member.cost) * prod(multipliers)
--- end
-def adjusted {M W : Type} (precision : Loss.LossPrecision) (cost : M → W → JF)
-    (hooks : List (M → W → Jl JF × W)) (member : M) (w : W) : Jl JF × W :=
-  match collectMultipliers precision member hooks w with
-  | (.error e, w') => (.error e, w')
-  | (.ok mults, w') =>
-    let c := precision.round (cost member w')
-    (.ok (precision.round (c * prodJF precision mults)), w')
+/-
+-- Source: src/Population.jl:201-207, src/Utils.jl:11-14
+function adjusted_cost(i)
+    member = members[idxs[i]]
+    log_multipliers = strictmap(options.plugins, plugin_states) do plugin, pstate
+        return log_tournament_cost_multiplier(pstate, plugin, member, options)
+    end
+    return _penalized_cost(member.cost, sum(log_multipliers; init=0.0))
+end
+-/
+def adjusted {M W P S : Type} (log : Rat → Rat) (cost : M → W → JF)
+    (hook : P → S → M → W → Jl JF × W) (plugins : List P) (states : List S)
+    (member : M) (w : W) : Jl JF × W :=
+  if plugins.length ≠ states.length then
+    (.error (.dimensionMismatch "collections must have equal lengths"), w)
+  else
+    let (result, next) := collectLogMultipliers hook member (plugins.zip states) w
+    (result.map (fun values => penalizedCost log (cost member next) (sumLogMultipliers values)), next)
 
-theorem adjusted_one_infinite (precision : Loss.LossPrecision) (before after : Nat) (cost : JF) :
-    let neutral := fun (_ : Unit) (w : Unit) => (.ok (JF.fin 1), w)
-    let infinite := fun (_ : Unit) (w : Unit) => (.ok JF.posInf, w)
-    (adjusted precision (fun _ _ => cost)
-      (List.replicate before neutral ++ infinite :: List.replicate after neutral) () ()).1 =
-      .ok (precision.round (precision.round cost * .posInf)) := by
-  dsimp only
-  have h1 : precision.round (.fin 1) = .fin 1 := by cases precision <;> decide +kernel
-  let one : Unit → Unit → Jl JF × Unit := fun _ w => (.ok (.fin 1), w)
-  let inf : Unit → Unit → Jl JF × Unit := fun _ w => (.ok .posInf, w)
-  have collectTail (n : Nat) :
-      collectMultipliers precision () (List.replicate n one) () =
-        (.ok (List.replicate n (.fin 1)), ()) := by
-    induction n with
-    | zero => rfl
-    | succ n ih => simp [List.replicate_succ, collectMultipliers, one, ih, h1, Except.map]
-  have collectAll (n : Nat) :
-      collectMultipliers precision () (List.replicate n one ++ inf :: List.replicate after one) () =
-        (.ok (List.replicate n (.fin 1) ++ .posInf :: List.replicate after (.fin 1)), ()) := by
-    induction n with
-    | zero => simp [collectMultipliers, inf, collectTail, Loss.LossPrecision.round, Except.map]
-    | succ n ih => simp [List.replicate_succ, collectMultipliers, one, ih, h1, Except.map]
-  have foldTail (n : Nat) :
-      (List.replicate n (JF.fin 1)).foldl (fun a b => precision.round (a * b)) .posInf = .posInf := by
-    have hi : precision.round (JF.posInf * .fin 1) = .posInf := by cases precision <;> decide +kernel
-    induction n with
-    | zero => rfl
-    | succ n ih => rw [List.replicate_succ, List.foldl_cons, hi, ih]
-  have hstep : precision.round (JF.fin 1 * .fin 1) = .fin 1 := by cases precision <;> decide +kernel
-  have hinf : precision.round (JF.fin 1 * .posInf) = .posInf := by cases precision <;> decide +kernel
-  have foldBefore (n : Nat) :
-      (List.replicate n (JF.fin 1) ++ JF.posInf :: List.replicate after (JF.fin 1)).foldl
-        (fun a b => precision.round (a * b)) (.fin 1) = .posInf := by
-    induction n with
-    | zero => simpa [hinf] using foldTail after
-    | succ n ih => simpa [List.replicate_succ, hstep] using ih
-  have hprod : prodJF precision
-      (List.replicate before (JF.fin 1) ++ .posInf :: List.replicate after (.fin 1)) = .posInf := by
-    cases before with
-    | zero => exact foldTail after
-    | succ n => simpa only [List.replicate_succ, List.cons_append, prodJF] using foldBefore n
-  change (adjusted precision _ (List.replicate before one ++ inf :: List.replicate after one)
-    () ()).1 = _
-  rw [adjusted, collectAll]
-  change Except.ok (precision.round (precision.round cost * prodJF precision
-    (List.replicate before (JF.fin 1) ++ .posInf :: List.replicate after (.fin 1)))) = _
-  rw [hprod]
+attribute [local semireducible] Rat.add Rat.mul Rat.inv Rat.sub
 
-/-- First-place loop `for i in 2:n; cost < best_cost && ...` of `src/Population.jl:203-209`. -/
+private def finiteMagnitude (s : Rat) : Rat :=
+  if 0 < s then 1 + s else 1 / (1 - s)
+
+private theorem denominator_pos {s : Rat} (hs : ¬ 0 < s) : 0 < 1 - s := by
+  grind [Rat.sub_eq_add_neg]
+
+private theorem finiteMagnitude_pos (s : Rat) : 0 < finiteMagnitude s := by
+  unfold finiteMagnitude
+  split
+  · grind
+  · rename_i hs
+    exact (Rat.lt_div_iff (denominator_pos hs)).2 (by rw [Rat.zero_mul]; decide)
+
+private theorem finiteMagnitude_lt {x y : Rat} (h : x < y) :
+    finiteMagnitude x < finiteMagnitude y := by
+  unfold finiteMagnitude
+  split <;> split
+  · exact Rat.add_lt_add_left.mpr h
+  · grind
+  · rename_i hx hy
+    have h₁ : 1 / (1 - x) ≤ 1 := by
+      apply Rat.not_lt.mp
+      intro hc
+      have := (Rat.lt_div_iff (denominator_pos hx)).mp hc
+      grind [Rat.sub_eq_add_neg]
+    exact Std.lt_of_le_of_lt h₁ (by grind)
+  · rename_i hx hy
+    apply (Rat.lt_div_iff (denominator_pos hy)).mpr
+    calc
+      (1 / (1 - x)) * (1 - y) = (1 - y) / (1 - x) := by simp [Rat.div_def, Rat.mul_comm]
+      _ < 1 := (Rat.div_lt_iff (denominator_pos hx)).mpr (by grind [Rat.sub_eq_add_neg])
+
+private theorem penaltyMagnitude_fin (s : Rat) :
+    penaltyMagnitude (.fin s) = .fin (finiteMagnitude s) := by
+  by_cases hs : 0 < s
+  · simp [penaltyMagnitude, finiteMagnitude, flt, hs]
+    rfl
+  · have hd := Rat.ne_of_gt (denominator_pos hs)
+    simp [penaltyMagnitude, finiteMagnitude, flt, hs]
+    change (if 1 + -s = 0 then _ else JF.fin (1 / (1 + -s))) = _
+    simp [← Rat.sub_eq_add_neg, hd]
+
+private def finiteScore (log : Rat → Rat) (cost penalty : Rat) : Rat :=
+  if cost = 0 then 0 else
+    let size := finiteMagnitude (log cost.abs + penalty)
+    if cost < 0 then -size else size
+
+private theorem penalizedCost_fin (log : Rat → Rat) (cost penalty : Rat) :
+    penalizedCost log (.fin cost) (.fin penalty) = .fin (finiteScore log cost penalty) := by
+  have hone : JF.fin 1 * .fin cost = .fin cost := by
+    change JF.fin (1 * cost) = .fin cost
+    rw [Rat.one_mul]
+  unfold penalizedCost
+  rw [hone]
+  by_cases h0 : cost = 0
+  · subst cost
+    rfl
+  · have habs : cost.abs ≠ 0 := fun h => h0 (Rat.abs_eq_zero_iff.mp h)
+    change (if flt (.fin cost) (.fin 0) then
+      -(jfAbs (penaltyMagnitude ((if cost.abs = 0 then .negInf else .fin (log cost.abs)) + .fin penalty)))
+      else jfAbs (penaltyMagnitude ((if cost.abs = 0 then .negInf else .fin (log cost.abs)) + .fin penalty))) = _
+    rw [if_neg habs]
+    change (if flt (.fin cost) (.fin 0) then
+      -(jfAbs (penaltyMagnitude (.fin (log cost.abs + penalty))))
+      else jfAbs (penaltyMagnitude (.fin (log cost.abs + penalty)))) = _
+    rw [penaltyMagnitude_fin]
+    have hm := Rat.le_of_lt (finiteMagnitude_pos (log cost.abs + penalty))
+    by_cases hneg : cost < 0 <;>
+      simp [finiteScore, flt, hneg, h0, jfAbs, Rat.abs_of_nonneg hm] <;> rfl
+
+private theorem finiteLogSum (values : List JF) (start : Rat)
+    (h : ∀ x ∈ values, x.valid = true) :
+    ∃ sum : Rat, values.foldl (· + ·) (.fin start) = .fin sum := by
+  induction values generalizing start with
+  | nil => exact ⟨start, rfl⟩
+  | cons x xs ih =>
+    have hx := h x (by simp)
+    cases x with
+    | fin v => exact ih (start + v) (fun y hy => h y (by simp [hy]))
+    | nan | posInf | negInf => cases hx
+
+def tournament_finite : Prop := ∀ (log : Rat → Rat) (cost : JF) (logs : List JF),
+  cost.valid = true → (∀ x ∈ logs, x.valid = true) →
+  let score := penalizedCost log cost (sumLogMultipliers logs)
+  score.valid = true ∧ isNaN score = false
+
+theorem tournament_finite_holds : tournament_finite := by
+  intro log cost logs hc hl
+  obtain ⟨sum, hs⟩ := finiteLogSum logs 0 hl
+  cases cost with
+  | fin cost =>
+    change (penalizedCost log (.fin cost) (sumLogMultipliers logs)).valid = true ∧
+      isNaN (penalizedCost log (.fin cost) (sumLogMultipliers logs)) = false
+    rw [sumLogMultipliers, hs, penalizedCost_fin]
+    exact ⟨rfl, rfl⟩
+  | nan | posInf | negInf => cases hc
+
+/-- Only order preservation on positive inputs is needed for a shared penalty. -/
+def PositiveLogOrder (log : Rat → Rat) : Prop :=
+  ∀ a b, 0 < a → a < b → log a < log b
+
+private theorem finiteScore_lt {log : Rat → Rat} (hl : PositiveLogOrder log)
+    (penalty : Rat) {a b : Rat} (hab : a < b) :
+    finiteScore log a penalty < finiteScore log b penalty := by
+  have hpa := finiteMagnitude_pos (log a.abs + penalty)
+  have hpb := finiteMagnitude_pos (log b.abs + penalty)
+  by_cases ha : a < 0 <;> by_cases hb : b < 0 <;>
+    by_cases ha0 : a = 0 <;> by_cases hb0 : b = 0 <;>
+    simp only [finiteScore, ha, hb, ha0, hb0, ite_true, ite_false] <;> try grind
+  · apply Rat.neg_lt_neg
+    apply finiteMagnitude_lt
+    apply Rat.add_lt_add_right.mpr
+    apply hl
+    · rw [Rat.abs_of_nonpos (Rat.le_of_lt hb)]
+      grind
+    · rw [Rat.abs_of_nonpos (Rat.le_of_lt ha), Rat.abs_of_nonpos (Rat.le_of_lt hb)]
+      exact Rat.neg_lt_neg hab
+  · have ha' : 0 < a := by grind
+    have hb' : 0 < b := Std.lt_trans ha' hab
+    apply finiteMagnitude_lt
+    apply Rat.add_lt_add_right.mpr
+    rw [Rat.abs_of_nonneg (Rat.le_of_lt ha'), Rat.abs_of_nonneg (Rat.le_of_lt hb')]
+    exact hl a b ha' hab
+
+private theorem order_iff {f : Rat → Rat} (hf : ∀ {a b}, a < b → f a < f b)
+    {a b : Rat} : f a < f b ↔ a < b := by
+  refine ⟨fun h => ?_, hf⟩
+  apply Classical.byContradiction
+  intro hn
+  have hba : b < a ∨ a = b := by grind
+  rcases hba with hba | rfl
+  · exact (Rat.not_lt.mpr (Rat.le_of_lt (hf hba))) h
+  · exact (Rat.not_lt.mpr (Rat.le_refl : f a ≤ f a)) h
+
+def shared_log_penalty_order : Prop := ∀ (log : Rat → Rat) (a b penalty : Rat),
+  PositiveLogOrder log →
+  (flt (penalizedCost log (.fin a) (.fin penalty))
+       (penalizedCost log (.fin b) (.fin penalty)) = true ↔ a < b)
+
+theorem shared_log_penalty_order_holds : shared_log_penalty_order := by
+  intro log a b penalty hl
+  rw [penalizedCost_fin, penalizedCost_fin]
+  simpa only [flt, decide_eq_true_eq] using order_iff (finiteScore_lt hl penalty) (a := a) (b := b)
+
+def positive_log_score_order : Prop := ∀ (log : Rat → Rat) (a b p q : Rat),
+  0 < a → 0 < b →
+  (flt (penalizedCost log (.fin a) (.fin p)) (penalizedCost log (.fin b) (.fin q)) = true ↔
+    log a + p < log b + q)
+
+theorem positive_log_score_order_holds : positive_log_score_order := by
+  intro log a b p q ha hb
+  rw [penalizedCost_fin, penalizedCost_fin]
+  simpa [flt, finiteScore, Rat.ne_of_gt ha, Rat.ne_of_gt hb, Rat.not_lt.mpr (Rat.le_of_lt ha),
+    Rat.not_lt.mpr (Rat.le_of_lt hb), Rat.abs_of_nonneg (Rat.le_of_lt ha),
+    Rat.abs_of_nonneg (Rat.le_of_lt hb)] using
+      order_iff (@finiteMagnitude_lt) (a := log a + p) (b := log b + q)
+
+example : (JF.fin 0).valid = true ∧ ∀ x ∈ [JF.fin 1040, .fin 1000000], x.valid = true := by
+  simp [JF.valid]
+
+example : PositiveLogOrder id ∧ (-(2 : Rat)) < 0 ∧ (0 : Rat) < 1 :=
+  ⟨fun _ _ _ h => h, by decide, by decide⟩
+
+example : (0 : Rat) < 1 ∧ (0 : Rat) < 2 := by decide
+
+example : penalizedCost id (.fin 0) (sumLogMultipliers [.fin 1040, .fin 1000000]) = .fin 0 := by
+  decide
+
+example :
+    defaultLogTournament id (fun (_ : Unit) n => (.ok (.fin 0), n + 1)) () (0 : Nat) =
+      (.ok .negInf, 1) := rfl
+
+example :
+    (adjusted id (fun (_ : Unit) (_ : Unit) => .fin 1)
+      (fun (_ _ : Unit) _ _ => (.ok (.fin 0), ())) [()] [] () ()).1 =
+      .error (.dimensionMismatch "collections must have equal lengths") := rfl
+
+/-- First-place loop `for i in 2:n; cost < best_cost && ...` of `src/Population.jl:214-219`. -/
 def firstMinGo : List JF → Nat → Nat → JF → Nat
   | [], _, bi, _ => bi
   | c :: cs, i, bi, bc => if flt c bc then firstMinGo cs (i + 1) i c else firstMinGo cs (i + 1) bi bc
 
-/-- Position chosen in the sample by `src/Population.jl:199-211`: for `tournament_winner == 1`
+/-- Position chosen in the sample by `src/Population.jl:210-222`: for `tournament_winner == 1`
 the first-place loop (`adjusted_cost(1)` on an empty sample throws a `BoundsError`), otherwise
 `bottomk_fast(costs, tournament_winner)[2][end]`. -/
 def chooseIdx (costs : List JF) (winner : Nat) : Jl Nat :=
@@ -635,7 +805,7 @@ def chooseIdx (costs : List JF) (winner : Nat) : Jl Nat :=
     | c :: cs => pure (firstMinGo cs 2 1 c)
   else pure ((bottomk winner costs).getD (winner - 1) dflt).2
 
--- Source: src/Population.jl:187-212. Each hook sees the member reached through
+-- Source: src/Population.jl:196-224. Each hook sees the member reached through
 -- the live index vector, and the winning position is dereferenced again.
 structure TournamentState (M : Type) where
   members : List M
@@ -672,8 +842,10 @@ def tournament_member_live : Prop :=
 
 theorem tournament_member_live_refuted : ¬ tournament_member_live := by
   intro law
+  let hook := fun (_ _ : Unit) => defaultLogTournament (fun _ => 0)
+    (fun (_ : Nat) (s : TournamentState Nat) => (.ok (.fin 1), { s with indices := [2] }))
   obtain ⟨i, hi, h⟩ := law Nat ⟨[11, 22], [1]⟩
-    (fun _ s => (.ok (.fin 1), { s with indices := [2] })) 1 22 rfl
+    (adjusted (fun _ => 0) (fun _ _ => .fin 1) hook [()] [()]) 1 22 rfl
   simp only [List.mem_singleton] at hi
   subst i
   cases h
@@ -730,11 +902,10 @@ theorem bestOfSampleLive_member {M : Type} (state : TournamentState M)
         obtain ⟨i, hi, hmem⟩ := indexRead
         exact ⟨i, hmem, by simpa [hi] using h⟩
 
-/-- `_best_of_sample(members, idxs, options; plugin_states)`, `src/Population.jl:184-213`, with
-`adj` the adjusted cost of a member. `pIsOne` is `p == 1.0`; `place` is the value
-`StatsBase.sample(get_tournament_selection_weights(options))` returns when `p != 1.0`
-(line 200). The adjusted costs are pure, so computing them all up front is equivalent to the
-lazy calls of the Julia code. -/
+/-- `_best_of_sample(members, idxs, options; plugin_states)`, `src/Population.jl:196-225`, with
+`adj` the pure specialization of `adjusted`. `pIsOne` is `p == 1.0`; `place` is the value
+`StatsBase.sample(get_tournament_selection_weights(options))` returns when `p != 1.0`.
+Pure scores may be evaluated before comparing them. -/
 def bestOfSampleCore {ι : Type} (members : List ι) (idxs : List Nat) (adj : ι → JF)
     (pIsOne : Bool) (place : Nat) : Jl ι := do
   let smp ← idxs.mapM (at1 members)
@@ -881,7 +1052,7 @@ theorem tournament_member_holds : tournament_member := by
   obtain ⟨j, hj, m, hm, hres⟩ := bestOfSampleCore_member members idxs adj pIsOne place hne hb
   exact ⟨j, hj, m, hm, by simp [bestOfSample, hs, hres]⟩
 
-/-- Property `pop-tournament-nan` (the comment at `src/Population.jl:202`: "a NaN cost never
+/-- Property `pop-tournament-nan` (the comment at `src/Population.jl:213`: "a NaN cost never
 does [win]"): with `p == 1.0`, if some sampled member has a non-NaN adjusted cost, the winner's
 adjusted cost is not NaN. -/
 def tournament_nan : Prop :=
@@ -892,7 +1063,8 @@ def tournament_nan : Prop :=
 
 theorem tournament_nan_refuted : ¬ tournament_nan := by
   intro h
-  have := h Nat [0, 1] [1, 2] (fun m => if m = 0 then .nan else .fin 1) 0
+  have := h Nat [0, 1] [1, 2]
+    (fun m => penalizedCost (fun _ => 0) (if m = 0 then .nan else .fin 1) (.fin 0)) 0
     (by decide) (by decide) ⟨2, by decide, 1, rfl, rfl⟩ rfl
   exact absurd this (by decide)
 
@@ -910,7 +1082,7 @@ theorem flt_of_flt_not_flt : ∀ a b c : JF, flt a b = true → flt c b = false 
 theorem flt_irrefl : ∀ a : JF, flt a a = false := by
   intro a; cases a <;> simp [flt]
 
-/-- Invariant of the first-place loop (`src/Population.jl:203-209`) on NaN-free costs: the
+/-- Invariant of the first-place loop (`src/Population.jl:214-219`) on NaN-free costs: the
 running best is `<=` every cost seen and strictly `<` every cost seen before its position. -/
 theorem firstMinGo_spec : ∀ (cs pre : List JF) (bi : Nat) (bc : JF),
     (∀ x ∈ pre ++ cs, isNaN x = false) → 1 ≤ bi → bi ≤ pre.length → pre[bi - 1]? = some bc →
@@ -973,8 +1145,8 @@ theorem firstMinGo_spec : ∀ (cs pre : List JF) (bi : Nat) (bc : JF),
 
 /-- Property `pop-tournament-first-min`: when the first place is taken (`p == 1.0`, or the
 drawn place is 1) and no sampled adjusted cost is NaN, the winner has the minimal adjusted cost
-`L(member.cost) * prod(multipliers)` of the sample, and it is the first sampled position with
-that cost (strict `<`). -/
+`_penalized_cost(member.cost, sum(log_multipliers; init=0.0))` of the sample,
+and it is the first sampled position with that cost (strict `<`). -/
 def tournament_first_min : Prop :=
   ∀ (ι : Type) (members : List ι) (idxs : List Nat) (adj : ι → JF) (pIsOne : Bool) (place : Nat),
     (∀ i ∈ idxs, 1 ≤ i ∧ i ≤ members.length) → idxs ≠ [] → (pIsOne = true ∨ place = 1) →
@@ -1052,7 +1224,8 @@ def tournament_rank : Prop :=
 
 theorem tournament_rank_refuted : ¬ tournament_rank := by
   intro h
-  have := h Nat [0, 1] [1, 2] (fun m => if m = 0 then .fin 5 else .posInf) 2 0
+  have := h Nat [0, 1] [1, 2]
+    (fun m => penalizedCost (fun _ => 1) (if m = 0 then .fin 5 else .posInf) (.fin 0)) 2 0
     (by decide) (by decide) (by decide) (by decide) rfl
   exact absurd this (by decide)
 
@@ -1067,7 +1240,7 @@ example : 1 ≤ 3 ∧ (0 : Rat) < 1 ∧ (1 : Rat) ≤ 1 ∧ (0 : Rat) ≤ 0 ∧ 
 
 example : (∀ i ∈ [1, 2], 1 ≤ i ∧ i ≤ [10, 20].length) ∧ [1, 2] ≠ [] ∧ [1, 2].Nodup ∧
     (∀ i ∈ [1, 2], ∀ x, [10, 20][i - 1]? = some x →
-      isNaN ((fun m : Nat => if m = 10 then JF.fin 3 else .posInf) x) = false) := by
+      isNaN (penalizedCost id (if x = 10 then JF.fin 3 else .posInf) (.fin 0)) = false) := by
   refine ⟨by decide, by decide, by decide, ?_⟩
   intro i hi x hx
   simp at hi

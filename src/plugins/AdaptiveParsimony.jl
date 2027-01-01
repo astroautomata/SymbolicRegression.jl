@@ -9,6 +9,7 @@ import ..CoreModule:
     fork_plugin_state,
     refresh_worker_plugin_state,
     tournament_cost_multiplier,
+    log_tournament_cost_multiplier,
     mutation_acceptance_multiplier,
     on_generation_end!,
     default_adaptive_parsimony_plugin
@@ -163,20 +164,29 @@ function refresh_worker_plugin_state(
     return fork_plugin_state(latest_head_state, plugin, dataset)
 end
 
+function log_tournament_cost_multiplier(
+    s::AdaptiveParsimonyState,
+    p::AdaptiveParsimonyPlugin,
+    member::AbstractPopMember,
+    options::AbstractOptions,
+)
+    p.tournament || return 0.0
+    sz = compute_complexity(member, options)
+    frequency = if (0 < sz <= options.maxsize)
+        Float64(s.rss.normalized_frequencies[sz])
+    else
+        0.0
+    end
+    return options.adaptive_parsimony_scaling * frequency
+end
+
 function tournament_cost_multiplier(
     s::AdaptiveParsimonyState,
     p::AdaptiveParsimonyPlugin,
-    member::AbstractPopMember{T,L,N},
+    member::AbstractPopMember{T,L},
     options::AbstractOptions,
-) where {T,L,N}
-    p.tournament || return one(L)
-    sz = compute_complexity(member, options)
-    frequency = if (0 < sz <= options.maxsize)
-        L(s.rss.normalized_frequencies[sz])
-    else
-        zero(L)
-    end
-    return exp(L(options.adaptive_parsimony_scaling) * frequency)
+) where {T,L}
+    return exp(L(log_tournament_cost_multiplier(s, p, member, options)))
 end
 
 function mutation_acceptance_multiplier(

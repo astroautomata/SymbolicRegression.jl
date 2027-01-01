@@ -57,10 +57,10 @@ def defaultMember {R : Type} : Option R := none
 -- Source: src/Plugin.jl:511-513
 def defaultWrapper {R : Type} : Option R := none
 
--- Source: src/Plugin.jl:338-342
+-- Source: src/Plugin.jl:304-306
 def defaultTournament : JF := .fin 1
 
--- Source: src/Plugin.jl:304-306
+-- Source: src/Plugin.jl:351-355
 def defaultAcceptance : JF := .fin 1
 
 /- Source: src/Plugin.jl:355-357

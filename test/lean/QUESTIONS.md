@@ -336,25 +336,19 @@ Modelled: Reading A. Saved hall output counts must match eachindex; too few popu
 - Scheduler visit traces represent arbitrary execution prefixes. The budget theorem proves exact collected counts on reaching zero, and uniqueness/accounting invariants hold on every prefix. The lifecycle replay returns a result only after a stop or zero remaining budget; exhausting its observation list earlier produces an explicit model-fuel error. The model does not prove scheduler fairness or eventual completion for arbitrary latency.
 - OS locking, actual byte-level CSV/serialization formatting, process liveness, and external callback correctness are not separately verified. Their bookkeeping and call-result flow are represented by the supplied services.
 
-## Q29. Adaptive-parsimony exponential overflow with Float32 losses
+## Q29. Adaptive-parsimony tournament scores and rounding
 
-`src/plugins/AdaptiveParsimony.jl:174-179`, `src/Population.jl:190-209`.
-The multiplier is evaluated in the member's loss type. With default scaling
-1040 and Float32 data, maxsize 10 starts with frequency 0.1 and produces
-exp(Float32(104)) = Inf. Costs 2 and 1 both become Inf, so a first-place
-tournament returns the first member (cost 2); zero cost becomes NaN.
+`src/plugins/AdaptiveParsimony.jl:167-190`, `src/Population.jl:191-207`.
+The public multiplier can still overflow. For example, scaling 1040 and a
+frequency of 0.1 give an exponent of 104, whose Float32 exponential is Inf.
+The tournament instead uses the Float64 log multiplier and adjusts the cost
+without taking that exponential.
 
-- Reading A: the multiplier must remain finite for ordinary finite losses, so
-  exponentiation should be computed/ranked without overflowing the loss type.
-- Reading B: the search intentionally collapses sufficiently frequent sizes to
-  infinite adjusted cost, including loss of within-size ranking.
-
-Modelled: the source as written. `plug-tournament-finite` refutes Reading A.
-The real plugin reproducer prints the format thresholds
-0.08531042216545034 (Float32) and 0.6824833777821 (Float64).
-`plug-parsimony-scaling-thresholds` proves the exact exponent inequalities;
-finite exp is a supplied runtime service, with the counterexample's exp104
-value measured in Julia rather than postulated as a new Lean axiom.
+`plug-tournament-finite` and `plug-shared-log-penalty-order` use exact finite
+arithmetic in `JF`. They do not assert strict order or finiteness for all
+Float64 inputs: costs 1.0 and 2.0 with a shared log multiplier of 1e300 tie
+after rounding, and summing two `floatmax(Float64)` log multipliers can yield
+Inf, making a zero cost adjust to NaN.
 
 ## Q30. Window shrinking can stop far above the requested total
 
