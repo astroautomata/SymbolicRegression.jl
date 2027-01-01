@@ -203,11 +203,11 @@ def initial_baseline : Prop :=
 def dataset_average : Prop :=
   ∀ (a : Data.In) units rx ry ty dep one built,
     Data.construct a units rx ry ty dep one = .ok built →
-    (∀ y, a.y = some y → a.featuresNumeric = true → a.targetSubtype = true →
+    (∀ y, a.y = some y → a.representsMean = true → a.targetSubtype = true →
       a.matrix.ncols = y.length →
       (∀ w, a.weights = some w → w.length = y.length) →
       built.fields.avgY = some (targetAverage y a.weights)) ∧
-    (a.y = none ∨ a.featuresNumeric = false ∨ a.targetSubtype = false →
+    (a.y = none ∨ a.representsMean = false ∨ a.targetSubtype = false →
       built.fields.avgY = none)
 
 private theorem successTail {A B : Type} {stage : Except Data.ConstructionError A}
@@ -221,7 +221,7 @@ private theorem successBind {A B : Type} (v : A) (tail : A → Except Data.Const
     Except.ok v >>= tail = tail v := rfl
 
 private theorem constructorAverage {a : Data.In} {units rx ry ty dep one built avg}
-    (h : datasetTargetAverage a.matrix.ncols a.y a.weights a.featuresNumeric
+    (h : datasetTargetAverage a.matrix.ncols a.y a.weights a.representsMean
       a.targetSubtype = .ok avg)
     (hb : Data.construct a units rx ry ty dep one = .ok built) :
     built.fields.avgY = avg := by
@@ -257,13 +257,13 @@ example :
     let y : List JF := [.fin 2, .fin 4]
     let w : List JF := [.fin 1, .fin 3]
     let a : Data.In := { matrix := columnsMatrix [[.fin 1], [.fin 2]], y := some y }
-    a.matrix.ncols = y.length ∧ w.length = y.length ∧ a.featuresNumeric = true ∧
+    a.matrix.ncols = y.length ∧ w.length = y.length ∧ a.representsMean = true ∧
       a.targetSubtype = true ∧
       constructedMean a = .ok (some (.fin 3)) ∧
       constructedMean { a with weights := some w } = .ok (some (.fin 7 / .fin 2)) ∧
       constructedMean { a with weights := some [.fin 2] } = .ok (some (.fin 6)) ∧
       constructedMean { a with y := none } = .ok none ∧
-      constructedMean { a with featuresNumeric := false } = .ok none ∧
+      constructedMean { a with representsMean := false } = .ok none ∧
       constructedMean { a with targetSubtype := false, weights := some [] } = .ok none :=
   by decide +kernel
 

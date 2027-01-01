@@ -282,7 +282,7 @@ def entries : List Entry := [
     notes := "With a custom objective and a combining expression type, the builder instead receives init_value(T). The selected custom node objective takes priority over a custom expression objective." },
   { id := "loss-dataset-average", juliaFile := "src/Dataset.jl"
     juliaFns := ["Dataset"]
-    statement := "Dataset construction records the weighted or unweighted target mean when the feature type is numeric and the target element type is its subtype. Absent or incompatible targets leave the average absent."
+    statement := "Dataset construction records the weighted or unweighted target mean when the feature type is a number type that can represent a mean and the target element type is its subtype. Absent or incompatible targets leave the average absent."
     preconditions := "Constructor succeeds. For the mean formula, sample, target and optional weight lengths agree."
     status := .proven, prop := ``dataset_average, thm := some ``dataset_average_holds },
   { id := "loss-explicit-index", juliaFile := "src/LossFunctions.jl"

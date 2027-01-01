@@ -17,7 +17,7 @@ def constructorChecks : Prop := ∀ (a : In) units rx ry ty dep baseline,
   (∀ y, a.y = some y → rx = .ok () → ry = .ok () → dep = none →
     a.matrix.ncols ≠ y.length → ∃ msg, run = .error (.dimensionMismatch msg)) ∧
   (∀ y w, a.y = some y → a.weights = some w → rx = .ok () → ry = .ok () → dep = none →
-    a.matrix.ncols = y.length → a.featuresNumeric = true → a.targetSubtype = true →
+    a.matrix.ncols = y.length → a.representsMean = true → a.targetSubtype = true →
     y.length ≠ w.length → y.length ≠ 1 → w.length ≠ 1 →
     ∃ msg, run = .error (.dimensionMismatch msg)) ∧
   (∀ e, a.y = none → rx = .ok () → dep = none → baseline ty = .error e → run = .error (.julia e)) ∧
@@ -59,7 +59,7 @@ example :
       y := some y
       weights := some w }
     a.y = some y ∧ a.weights = some w ∧ a.matrix.ncols = y.length ∧
-      a.featuresNumeric = true ∧ a.targetSubtype = true ∧
+      a.representsMean = true ∧ a.targetSubtype = true ∧
       y.length ≠ w.length ∧ y.length ≠ 1 ∧ w.length ≠ 1 := by decide
 
 def unitPresence : Prop :=
@@ -73,7 +73,7 @@ theorem unitPresence_holds : unitPresence := by
   intro a d indices h
   cases hx : a.xUnits <;> cases hy : a.yUnits <;> cases ht : a.y <;>
     cases ha : SymReg.Loss.datasetTargetAverage a.matrix.ncols a.y a.weights
-      a.featuresNumeric a.targetSubtype <;>
+      a.representsMean a.targetSubtype <;>
     simp only [ht] at ha <;>
     simp [numeric, construct, jl, unitIdentity, hx, hy, ht, ha, checkUnits,
       checkAbsentUnits, checkPresentUnits, Except.bind, Except.mapError, pure, bind, Except.pure,

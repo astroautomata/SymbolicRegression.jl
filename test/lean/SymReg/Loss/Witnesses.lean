@@ -35,7 +35,7 @@ def squaredOptions : Options :=
 
 -- Source: src/Dataset.jl:183-191
 /-
-    avg_y = if y === nothing || !(T <: Number && eltype(y) <: T)
+    avg_y = if y === nothing || !(T <: Number && one(T) / 1 isa T && eltype(y) <: T)
         nothing
     else
         if weights !== nothing
@@ -46,11 +46,11 @@ def squaredOptions : Options :=
     end
 -/
 def datasetTargetAverage (n : Nat) (targets weights : Option (List JF))
-    (featuresNumeric targetSubtype : Bool) : Except String (Option JF) :=
+    (representsMean targetSubtype : Bool) : Except String (Option JF) :=
   match targets with
   | none => .ok none
   | some y =>
-    if featuresNumeric && targetSubtype then
+    if representsMean && targetSubtype then
       match weights with
       | none => .ok (some (sumF y / .fin (n : Rat)))
       | some w =>

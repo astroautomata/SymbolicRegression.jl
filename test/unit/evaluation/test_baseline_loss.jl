@@ -55,6 +55,11 @@ end
     @test Dataset(X, complex_y).avg_y === nothing
     @test Dataset(ComplexF64.(X), complex_y).avg_y ≈ 2.0 + 0.5im
 
+    # An integer type cannot hold a fractional average.
+    @test Dataset([1 2], [1, 2], Float64).avg_y === nothing
+    @test Dataset([1 2] .+ 0im, [1, 2] .+ 0im, Float64).avg_y === nothing
+    @test Dataset([1 2] .// 1, [1, 2] .// 1, Float64).avg_y == 3//2
+
     first_output(tree, dataset, options) = sum(abs2, first.(dataset.y)) / dataset.n
     dataset = Dataset(X, vector_y)
     update_baseline_loss!(

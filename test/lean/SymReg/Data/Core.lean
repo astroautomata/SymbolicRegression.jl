@@ -121,8 +121,8 @@ structure In where
   extra : FillValue Nat := .namedTuple []
   xUnits : Option (List Nat) := none
   yUnits : Option Nat := none
-  /-- Whether `T <: Number` holds. -/
-  featuresNumeric : Bool := true
+  /-- Whether `T <: Number && one(T) / 1 isa T` holds, which excludes integers. -/
+  representsMean : Bool := true
   /-- Whether `eltype(y) <: T` holds when targets are present. -/
   targetSubtype : Bool := true
 
@@ -211,7 +211,7 @@ function Dataset(
         display_variable_names, ["x$(subscriptify(i))" for i in 1:nfeatures]
     )
     y_variable_name = @something(y_variable_name, ("y" ∉ variable_names) ? "y" : "target")
-    avg_y = if y === nothing || !(T <: Number && eltype(y) <: T)
+    avg_y = if y === nothing || !(T <: Number && one(T) / 1 isa T && eltype(y) <: T)
         nothing
     else
         if weights !== nothing
@@ -311,7 +311,7 @@ def construct (a : In) (units : UnitServices) (requireX requireY : Jl Unit)
   let display := a.displayNames.getD ((List.range nfeatures).map fun i => "x" ++ subscript (i+1))
   let yName := a.yName.getD (if names.contains "y" then "target" else "y")
   let avg ← (SymReg.Loss.datasetTargetAverage n a.y a.weights
-    a.featuresNumeric a.targetSubtype).mapError ConstructionError.dimensionMismatch
+    a.representsMean a.targetSubtype).mapError ConstructionError.dimensionMismatch
   let b ← jl (baseline lossType)
   let ySi ← jl (units.ySi a.yUnits)
   let ySym ← jl (units.ySym a.yUnits)

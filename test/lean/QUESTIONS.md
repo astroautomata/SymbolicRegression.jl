@@ -70,7 +70,7 @@ not arbitrary three-argument functions.
 
 ## Q6. When the dataset records a target average
 
-`src/Dataset.jl:183-191` records the target mean when `T <: Number` and
+`src/Dataset.jl:183-191` records the target mean when `T <: Number`, `one(T) / 1 isa T` and
 `eltype(y) <: T`. It leaves `avg_y` absent without targets or outside this type
 condition. `loss-dataset-average` proves both outcomes for successful construction,
 using the weighted formula when the optional weights match the target length.
