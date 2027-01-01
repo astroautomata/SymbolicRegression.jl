@@ -291,10 +291,10 @@ end
 """
     tournament_cost_multiplier(state, plugin, member, options) -> Real
 
-Per-plugin multiplier applied to a candidate's `member.cost` during tournament
-selection in `_best_of_sample`. Plugins compose multiplicatively: the
-adjusted cost is `member.cost * ∏ tournament_cost_multiplier(s, p, ...)`
-across all plugins in tuple order. Default returns `1.0` (no adjustment).
+Per-plugin multiplier applied to a candidate's `member.cost` during tournament selection in
+`_best_of_sample`. It must not be negative. Plugins compose multiplicatively: the adjusted
+cost is `member.cost * ∏ tournament_cost_multiplier(s, p, ...)` across all plugins in tuple
+order. Default returns `1.0` (no adjustment).
 
 The shipped `AdaptiveParsimonyPlugin` is the canonical example; it reads
 frequency statistics from its own state, not from an engine-passed arg.
