@@ -12,7 +12,7 @@ likelihood: |-
 maybe_intended: ""
 reproducer: |
   # Reproducer for registry entry `pop-tournament-nan` (SymReg/Population/Tournament.lean).
-  # With tournament_selection_p = 1.0 the first-place loop (src/Population.jl:203-209) starts from
+  # With tournament_selection_p = 1.0 the first-place loop (src/Population.jl:214-219) starts from
   # the first sampled member; a NaN cost there is never beaten, although the comment says a NaN
   # cost never wins.
   using SymbolicRegression
@@ -46,9 +46,9 @@ runtime:
 expected: |-
   Select the member with ordered cost when it competes with a NaN cost.
 promised_by: |-
-  Population.jl:202 says a NaN cost never wins the strict comparison.
+  Population.jl:213 says a NaN cost never wins the strict comparison.
 cause: |-
-  src/Population.jl:202-209: The first NaN adjusted cost survives all strict comparisons despite the stated ordering.
+  src/Population.jl:213-219: The first NaN adjusted cost survives all strict comparisons despite the stated ordering.
 possible_fix: "Use a comparison that ranks NaN last, including for the first sample."
 duplicates:
   issues: []

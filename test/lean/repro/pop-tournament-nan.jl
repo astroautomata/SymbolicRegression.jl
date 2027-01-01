@@ -1,5 +1,5 @@
 # Reproducer for registry entry `pop-tournament-nan` (SymReg/Population/Tournament.lean).
-# With tournament_selection_p = 1.0 the first-place loop (src/Population.jl:203-209) starts from
+# With tournament_selection_p = 1.0 the first-place loop (src/Population.jl:214-219) starts from
 # the first sampled member; a NaN cost there is never beaten, although the comment says a NaN
 # cost never wins.
 using SymbolicRegression

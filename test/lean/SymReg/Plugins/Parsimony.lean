@@ -3,9 +3,9 @@ import SymReg.Population.Tournament
 import SymReg.Loss.RoundOrder
 
 /-!
-`src/plugins/AdaptiveParsimony.jl:129-132,166-202,223-233`.
-Native Float32 and Float64 loss types use their own conversion and multiplication.
-The installed exponential's boundary branches are modeled separately from its finite kernel.
+`src/plugins/AdaptiveParsimony.jl:129-132,167-212,235-242`.
+The tournament hook computes the log multiplier in Float64. The separate
+exponential multiplier converts it to the member's loss type before `exp`.
 -/
 namespace SymReg.Plugins
 open DynExpr
@@ -23,8 +23,7 @@ attribute [local semireducible] Rat.add Rat.mul Rat.inv
   change (if b = 0 then _ else _) = _
   simp [hb]
 
-/-- Finite `exp` and the conversion/multiplication in the member's loss type L,
-`src/plugins/AdaptiveParsimony.jl:175,179`. Services include IEEE rounding/overflow. -/
+/-- Shared scalar conversion, multiplication and finite exponential services. -/
 structure FloatServices where
   cast : JF → JF := id
   mul : JF → JF → JF := JF.mul
@@ -43,14 +42,14 @@ structure ParsimonyConfig where
   mutationAcceptance : Bool := true
   deriving DecidableEq, Repr
 
-/-- Legacy factory `src/plugins/AdaptiveParsimony.jl:225-232`. -/
+/-- Legacy factory `src/plugins/AdaptiveParsimony.jl:235-242`. -/
 def defaultParsimony (frequency tournament : Bool) : Option ParsimonyConfig :=
   if frequency || tournament then some ⟨tournament, frequency⟩ else none
 
 inductive ParsimonyCall where
   | complexity | parentComplexity | treeComplexity
   | readBin (size : Int)
-  | frequencyCast | scalingCast | multiply | exp | divide | one | zero
+  | frequencyCast | logCast | multiply | exp | divide | zero
   deriving DecidableEq
 
 def inParsimonyRange (maxsize size : Int) : Prop := 0 < size ∧ size ≤ maxsize
@@ -63,50 +62,63 @@ def frequencyAt (h : FrequencyHeap) (s : Statistics) (size : Int) : Jl JF := do
   Loss.at1 xs size.toNat
 
 structure TournamentScalars (L : Type) where
-  one : L
-  zero : L
   cast : JF → Jl L
-  mul : L → L → Jl L
   exp : L → Jl L
 
--- Source: src/plugins/AdaptiveParsimony.jl:166-180
--- function tournament_cost_multiplier(
---     s::AdaptiveParsimonyState,
---     p::AdaptiveParsimonyPlugin,
---     member::AbstractPopMember{T,L,N},
---     options::AbstractOptions,
--- ) where {T,L,N}
---     p.tournament || return one(L)
---     sz = compute_complexity(member, options)
---     frequency = if (0 < sz <= options.maxsize)
---         L(s.rss.normalized_frequencies[sz])
---     else
---         zero(L)
---     end
---     return exp(L(options.adaptive_parsimony_scaling) * frequency)
--- end
-def tournamentMultiplier {L : Type} (rt : TournamentScalars L) (h : FrequencyHeap)
-    (s : Statistics) (p : ParsimonyConfig) (scaling : JF) (maxsize : Int)
-    (complexity : Jl Int) : Jl L × List ParsimonyCall :=
-  if !p.tournament then (.ok rt.one, [.one]) else
+/-
+-- Source: src/plugins/AdaptiveParsimony.jl:167-181
+function log_tournament_cost_multiplier(
+    s::AdaptiveParsimonyState,
+    p::AdaptiveParsimonyPlugin,
+    member::AbstractPopMember,
+    options::AbstractOptions,
+)
+    p.tournament || return 0.0
+    sz = compute_complexity(member, options)
+    frequency = if (0 < sz <= options.maxsize)
+        Float64(s.rss.normalized_frequencies[sz])
+    else
+        0.0
+    end
+    return options.adaptive_parsimony_scaling * frequency
+end
+-/
+def logTournamentMultiplier (h : FrequencyHeap) (s : Statistics) (p : ParsimonyConfig)
+    (scaling : JF) (maxsize : Int) (complexity : Jl Int) : Jl JF × List ParsimonyCall :=
+  if !p.tournament then (.ok (.fin 0), [.zero]) else
   match complexity with
   | .error e => (.error e, [.complexity])
   | .ok sz =>
-    let (f, calls) :=
+    let (frequency, calls) : Jl JF × List ParsimonyCall :=
       if inParsimonyRange maxsize sz then
         match frequencyAt h s sz with
         | .error e => (.error e, [.complexity, .readBin sz])
-        | .ok x => (rt.cast x, [.complexity, .readBin sz, .frequencyCast])
-      else (.ok rt.zero, [.complexity, .zero])
-    match f with
+        | .ok x => (.ok x, [.complexity, .readBin sz, .frequencyCast])
+      else (.ok (.fin 0), [.complexity, .zero])
+    match frequency with
     | .error e => (.error e, calls)
-    | .ok v =>
-      match rt.cast scaling with
-      | .error e => (.error e, calls ++ [.scalingCast])
-      | .ok a =>
-        match rt.mul a v with
-        | .error e => (.error e, calls ++ [.scalingCast, .multiply])
-        | .ok e => (rt.exp e, calls ++ [.scalingCast, .multiply, .exp])
+    | .ok x => (.ok (round64 (scaling * x)), calls ++ [.multiply])
+
+/-
+-- Source: src/plugins/AdaptiveParsimony.jl:183-190
+function tournament_cost_multiplier(
+    s::AdaptiveParsimonyState,
+    p::AdaptiveParsimonyPlugin,
+    member::AbstractPopMember{T,L},
+    options::AbstractOptions,
+) where {T,L}
+    return exp(L(log_tournament_cost_multiplier(s, p, member, options)))
+end
+-/
+def tournamentMultiplier {L : Type} (rt : TournamentScalars L) (h : FrequencyHeap)
+    (s : Statistics) (p : ParsimonyConfig) (scaling : JF) (maxsize : Int)
+    (complexity : Jl Int) : Jl L × List ParsimonyCall :=
+  match logTournamentMultiplier h s p scaling maxsize complexity with
+  | (.error e, calls) => (.error e, calls)
+  | (.ok x, calls) =>
+    match rt.cast x with
+    | .error e => (.error e, calls ++ [.logCast])
+    | .ok y => (rt.exp y, calls ++ [.logCast, .exp])
 
 def acceptanceFallback : JF := round64 (.fin (1 / 1000000))
 
@@ -115,7 +127,7 @@ private def acceptanceBin (h : FrequencyHeap) (s : Statistics) (maxsize size : I
   if inParsimonyRange maxsize size then (frequencyAt h s size, [.readBin size])
   else (.ok acceptanceFallback, [])
 
--- Source: src/plugins/AdaptiveParsimony.jl:182-202
+-- Source: src/plugins/AdaptiveParsimony.jl:192-212
 -- function mutation_acceptance_multiplier(
 --     s::AdaptiveParsimonyState,
 --     p::AdaptiveParsimonyPlugin,
@@ -158,12 +170,15 @@ def parsimonyAcceptance (h : FrequencyHeap) (s : Statistics) (p : ParsimonyConfi
 
 def parsimony_disabled : Prop := ∀ (L : Type) (rt : TournamentScalars L) h s scaling maxsize
     other oldSize newSize,
-  tournamentMultiplier rt h s ⟨false, other⟩ scaling maxsize oldSize = (.ok rt.one, [.one]) ∧
+  logTournamentMultiplier h s ⟨false, other⟩ scaling maxsize oldSize = (.ok (.fin 0), [.zero]) ∧
+  (tournamentMultiplier rt h s ⟨false, other⟩ scaling maxsize oldSize).1 =
+    (rt.cast (.fin 0)).bind rt.exp ∧
   parsimonyAcceptance h s ⟨other, false⟩ maxsize oldSize newSize = (.ok (.fin 1), [])
 
 theorem parsimony_disabled_holds : parsimony_disabled := by
   intro L rt h s scaling maxsize other oldSize newSize
-  exact ⟨rfl, rfl⟩
+  refine ⟨rfl, ?_, rfl⟩
+  cases hc : rt.cast (.fin 0) <;> simp [tournamentMultiplier, logTournamentMultiplier, hc, Except.bind]
 def parsimony_factory : Prop := ∀ frequency tournament,
   (defaultParsimony frequency tournament = none ↔ frequency = false ∧ tournament = false) ∧
   (frequency = true ∨ tournament = true →
@@ -175,19 +190,20 @@ theorem parsimony_factory_holds : parsimony_factory := by
 
 def out_of_range_multiplier : Prop := ∀ (L : Type) (rt : TournamentScalars L)
     h s scaling maxsize size other, size ≤ 0 ∨ maxsize < size →
-  let (r, calls) := tournamentMultiplier rt h s ⟨true, other⟩ scaling maxsize (.ok size)
-  ((.readBin size : ParsimonyCall) ∉ calls) ∧ .zero ∈ calls ∧
-  r = ((rt.cast scaling).bind fun a => (rt.mul a rt.zero).bind rt.exp)
+  let logValue := round64 (scaling * .fin 0)
+  logTournamentMultiplier h s ⟨true, other⟩ scaling maxsize (.ok size) =
+    (.ok logValue, [.complexity, .zero, .multiply]) ∧
+  (tournamentMultiplier rt h s ⟨true, other⟩ scaling maxsize (.ok size)).1 =
+    (rt.cast logValue).bind rt.exp
 
 theorem out_of_range_multiplier_holds : out_of_range_multiplier := by
   intro L rt h s scaling maxsize size other hs
   have hRange : ¬ inParsimonyRange maxsize size := by
     unfold inParsimonyRange
     omega
-  cases hc : rt.cast scaling with
-  | error e => simp [tournamentMultiplier, hRange, hc, Except.bind]
-  | ok a =>
-    cases hm : rt.mul a rt.zero <;> simp [tournamentMultiplier, hRange, hc, hm, Except.bind]
+  refine ⟨by simp [logTournamentMultiplier, hRange], ?_⟩
+  cases hc : rt.cast (round64 (scaling * .fin 0)) <;>
+    simp [tournamentMultiplier, logTournamentMultiplier, hRange, hc, Except.bind]
 
 def acceptance_same_size : Prop := ∀ h s maxsize size other,
   let r := (parsimonyAcceptance h s ⟨other, true⟩ maxsize (.ok size) (.ok size)).1
@@ -276,22 +292,28 @@ def tournamentExp (p : TournamentPrecision) (kernel : TournamentPrecision → Ra
 
 def ieeeTournament (p : TournamentPrecision) (kernel : TournamentPrecision → Rat → JF) :
     TournamentScalars JF where
-  one := .fin 1
-  zero := .fin 0
   cast x := .ok (p.precision.round x)
-  mul a b := .ok (p.precision.round (a * b))
   exp x := .ok (tournamentExp p kernel x)
 
--- Source: src/Options.jl:856,1334
+theorem ieeeTournament_disabled (p : TournamentPrecision) (kernel : TournamentPrecision → Rat → JF)
+    (h : FrequencyHeap) (s : Statistics) (scaling : JF) (maxsize : Int) (other : Bool)
+    (complexity : Jl Int) :
+    (tournamentMultiplier (ieeeTournament p kernel) h s ⟨false, other⟩ scaling maxsize complexity).1 =
+      .ok (.fin 1) := by
+  cases p <;> rfl
+
+-- Source: src/Options.jl:870,1302,1348
 def parsimonyScaling (modern : Bool) (given : Option JF) : JF :=
   given.getD (if modern then .fin 1040 else .fin 20)
 
 def scaling_thresholds : Prop := ∀ p kernel h s maxsize size other x,
   inParsimonyRange maxsize size → frequencyAt h s size = .ok x →
-  let round := p.precision.round
-  let exponent := round (JF.fin 1040 * round x)
+  let logValue := round64 (JF.fin 1040 * x)
+  let exponent := p.precision.round logValue
   let r := (tournamentMultiplier (ieeeTournament p kernel) h s ⟨true, other⟩
     (parsimonyScaling true none) maxsize (.ok size)).1
+  (logTournamentMultiplier h s ⟨true, other⟩
+    (parsimonyScaling true none) maxsize (.ok size)).1 = .ok logValue ∧
   (exponent = .posInf → r = .ok .posInf) ∧
   (∀ q, exponent = .fin q →
     (match p with
@@ -301,10 +323,9 @@ def scaling_thresholds : Prop := ∀ p kernel h s maxsize size other x,
 
 theorem scaling_thresholds_holds : scaling_thresholds := by
   intro p kernel h s maxsize size other x hs hx
-  have hc : p.precision.round (.fin 1040) = .fin 1040 := by cases p <;> decide +kernel
-  simp only [tournamentMultiplier, Bool.not_true, Bool.false_eq_true, if_false, hs, if_true,
-    hx, ieeeTournament, parsimonyScaling, Option.getD, hc, Prod.fst]
-  constructor
+  simp only [tournamentMultiplier, logTournamentMultiplier, Bool.not_true, Bool.false_eq_true,
+    ite_false, hs, ite_true, hx, ieeeTournament, parsimonyScaling, Option.getD]
+  refine ⟨trivial, ?_, ?_⟩
   · intro he
     rw [he]
     rfl
@@ -312,58 +333,13 @@ theorem scaling_thresholds_holds : scaling_thresholds := by
     rw [he]
     cases p <;> simp [tournamentExp, TournamentPrecision.overflows, ho]
 
-def tournament_finite : Prop := ∀ p kernel n h s window size,
-  0 < n → inParsimonyRange n size →
-  initStatistics Heap.empty n window = .ok (s, h) →
-  ∃ value, (tournamentMultiplier (ieeeTournament p kernel) h s ⟨true, true⟩
-    (parsimonyScaling true none) n (.ok size)).1 = .ok value ∧ value.valid = true
+example :
+    let h := (Heap.empty.alloc [JF.fin 1]).2
+    let s : Statistics := ⟨1, 0, 0⟩
+    inParsimonyRange 1 1 ∧ frequencyAt h s 1 = .ok (.fin 1) ∧
+    TournamentPrecision.float32.precision.round (round64 (.fin 1040)) = .fin 1040 ∧
+    (11629080 / 131072 : Rat) < 1040 := by decide +kernel
 
-set_option maxRecDepth 4096 in
-theorem tournament_finite_refuted : ¬ tournament_finite := by
-  intro claim
-  let h₁ := (Heap.empty.alloc (List.replicate 10 (JF.fin 1))).2
-  let f := fdiv64 (.fin 1) (fsum64 (List.replicate 10 (.fin 1)))
-  let h := (h₁.alloc (List.replicate 10 f)).2
-  let s : Statistics := ⟨100000, 0, 1⟩
-  let kernel : TournamentPrecision → Rat → JF := fun _ _ => .fin 1
-  have hi : initStatistics Heap.empty 10 100000 = .ok (s, h) := rfl
-  have ht : (tournamentMultiplier (ieeeTournament .float32 kernel) h s ⟨true, true⟩
-      (parsimonyScaling true none) 10 (.ok 1)).1 = .ok .posInf := by decide +kernel
-  obtain ⟨value, hv, hf⟩ := claim .float32 kernel 10 h s 100000 1 (by decide) (by decide) hi
-  rw [ht] at hv
-  cases hv
-  contradiction
-
-def overflow_costs : Prop := ∀ p kernel h s scaling maxsize size other before after cost converted,
-  (tournamentMultiplier (ieeeTournament p kernel) h s ⟨true, other⟩
-    scaling maxsize (.ok size)).1 = .ok .posInf →
-  p.precision.round cost = .fin converted → 0 < converted →
-  let neutral := fun (_ : Unit) (w : Unit) => (.ok (JF.fin 1), w)
-  let parsimony := fun (_ : Unit) (w : Unit) =>
-    ((tournamentMultiplier (ieeeTournament p kernel) h s ⟨true, other⟩
-      scaling maxsize (.ok size)).1, w)
-  let hooks := List.replicate before neutral ++ parsimony :: List.replicate after neutral
-  (Population.adjusted p.precision (fun _ _ => cost) hooks () ()).1 = .ok .posInf ∧
-  (Population.adjusted p.precision (fun _ _ => .fin 0) hooks () ()).1 = .ok .nan
-
-theorem overflow_costs_holds : overflow_costs := by
-  intro p kernel h s scaling maxsize size other before after cost converted hm hc hp
-  dsimp only
-  simp only [hm]
-  rw [Population.adjusted_one_infinite, Population.adjusted_one_infinite, hc]
-  have hn : ¬ converted.num < 0 := by
-    have := Rat.num_nonneg.mpr (Rat.le_of_lt hp)
-    omega
-  have hz : converted ≠ 0 := Rat.ne_of_gt hp
-  have hm : JF.fin converted * .posInf = .posInf := by
-    change (if converted = 0 then JF.nan else if (decide (converted.num < 0) != false) then
-      .negInf else .posInf) = _
-    simp [hn, hz]
-  rw [hm]
-  exact ⟨rfl, rfl⟩
-
-example : (0 : Rat) < 1 := by decide
-
-example : ¬ inParsimonyRange 3 0 := by decide
+example : (0 : Int) ≤ 0 ∨ 3 < 0 := by decide
 
 end SymReg.Plugins

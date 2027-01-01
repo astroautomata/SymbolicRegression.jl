@@ -4,7 +4,7 @@ priority: "P3"
 kind: "wrong-result"
 area: "Population"
 files: ["src/Population.jl", "src/Plugin.jl"]
-functions: ["best_of_sample", "_best_of_sample", "tournament_cost_multiplier"]
+functions: ["best_of_sample", "_best_of_sample", "log_tournament_cost_multiplier", "tournament_cost_multiplier"]
 summary: |-
   A custom tournament-cost multiplier that runs a nested tournament on the same task can make the outer tournament return a population member outside its original sample.
 likelihood: |-
@@ -24,7 +24,7 @@ expected: |-
 promised_by: |-
   src/Population.jl:169-174 describes the result as the winner of the sample.
 cause: |-
-  src/Population.jl:155-166,179-182,189-194,212: The nested tournament overwrites the task-local index vector before the outer tournament reads the winning slot again.
+  src/Population.jl:155-166,179-182,201-206,224: The default log hook calls the supplied multiplier. The nested tournament overwrites the task-local index vector before the outer tournament reads the winning slot again.
 possible_fix: "Give each active tournament its own scratch buffer while a multiplier can reenter tournament selection."
 duplicates:
   issues: []
