@@ -82,27 +82,46 @@ mutable struct BasicDataset{
 end
 
 """
-    SubDataset{T<:DATA_TYPE,L<:LOSS_TYPE,D<:BasicDataset{T,L},I<:AbstractVector{Int}} <: Dataset{T,L}
+    SubDataset(dataset::BasicDataset, indices::AbstractVector{Int}) <: Dataset
 
-A dataset type that represents a batch of data from a BasicDataset. Calls to `.X`, `.y`,
-`.weights`, etc. will return the batched versions of these.
+A batch of the rows `indices` of a `BasicDataset`.
+
+`.X`, `.y` and `.weights` are copies of those rows. A view would give the same values, but
+each batch is evaluated many times, and evaluating a copy is faster.
+
+`.extra` is the full dataset's, since only the custom loss function knows its layout.
+Use `get_indices(batch)` to select the matching rows from it.
 """
-struct SubDataset{T<:DATA_TYPE,L<:LOSS_TYPE,D<:BasicDataset{T,L},I<:AbstractVector{Int}} <:
-       Dataset{T,L}
+struct SubDataset{
+    T<:DATA_TYPE,
+    L<:LOSS_TYPE,
+    D<:BasicDataset{T,L},
+    I<:AbstractVector{Int},
+    AX<:AbstractMatrix{T},
+    AY<:Union{AbstractVector,Nothing},
+    AW<:Union{AbstractVector,Nothing},
+} <: Dataset{T,L}
     _dataset::D
     _indices::I
+    X::AX
+    y::AY
+    weights::AW
+end
+function SubDataset(dataset::BasicDataset, indices::AbstractVector{Int})
+    (; X, y, weights) = dataset
+    return SubDataset(
+        dataset,
+        copy(indices),
+        X[:, indices],
+        isnothing(y) ? nothing : y[indices],
+        isnothing(weights) ? nothing : weights[indices],
+    )
 end
 @inline get_full_dataset(d::SubDataset) = getfield(d, :_dataset)
 @inline get_indices(d::SubDataset) = getfield(d, :_indices)
 @inline function Base.getproperty(d::SubDataset, prop::Symbol)
-    if prop == :X
-        return view(get_full_dataset(d).X, :, get_indices(d))
-    elseif prop == :y
-        y = get_full_dataset(d).y
-        return isnothing(y) ? y : view(y, get_indices(d))
-    elseif prop == :weights
-        weights = get_full_dataset(d).weights
-        return isnothing(weights) ? weights : view(weights, get_indices(d))
+    if prop == :X || prop == :y || prop == :weights
+        return getfield(d, prop)
     elseif prop == :n
         return length(get_indices(d))
     else
@@ -304,8 +323,8 @@ Create a batched dataset by randomly sampling from the original dataset.
 - `dataset::BasicDataset`: The dataset to sample from
 - `batch_size::Int`: The size of the batch to create
 """
-function batch(dataset::BasicDataset{T,L}, indices::AbstractVector{Int}) where {T,L}
-    return SubDataset{T,L,typeof(dataset),typeof(indices)}(dataset, indices)
+function batch(dataset::BasicDataset, indices::AbstractVector{Int})
+    return SubDataset(dataset, indices)
 end
 function batch(rng::AbstractRNG, dataset::BasicDataset{T,L}, batch_size::Int) where {T,L}
     return batch(dataset, rand(rng, 1:(dataset.n), batch_size))

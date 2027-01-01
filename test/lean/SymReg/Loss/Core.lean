@@ -366,10 +366,20 @@ structure Basic where
   xUnits : Bool := false
   yUnits : Bool := false
 
-/-- BasicDataset or a SubDataset view (`src/Dataset.jl:90-96,258-259`). -/
+/-- The indices of a SubDataset and its copies of those rows (`src/Dataset.jl:104-108`). -/
+structure Batch where
+  indices : List Nat
+  columns : List (List JF)
+  y : Option (List JF)
+  weights : Option (List JF)
+
+/-- BasicDataset or a SubDataset (`src/Dataset.jl:95-109`). -/
 structure Dataset where
   full : Basic
-  indices : Option (List Nat) := none
+  batch : Option Batch := none
+
+/-- `get_indices` (`src/Dataset.jl:121`), which is `nothing` for a BasicDataset. -/
+def Dataset.indices (d : Dataset) : Option (List Nat) := d.batch.map Batch.indices
 
 /-- Checked one-based array indexing used by the loss closures (`src/LossFunctions.jl:60,71`). -/
 def at1 {T : Type} (xs : List T) (i : Nat) : Jl T :=
@@ -377,29 +387,32 @@ def at1 {T : Type} (xs : List T) (i : Nat) : Jl T :=
   | some x => .ok x
   | none => .error .boundsError
 
-/-- View indexing preserves order and repeated indices (`src/Dataset.jl:97-107`). -/
-def selected {T : Type} (xs : List T) : Option (List Nat) → Jl (List T)
-  | none => .ok xs
-  | some indices => indices.mapM (at1 xs)
+/-- `xs[indices]` preserves order and repeated indices. -/
+def selectRows {T : Type} (xs : List T) (indices : List Nat) : Jl (List T) :=
+  indices.mapM (at1 xs)
 
-/-- `.X` returns precisely the selected columns (`src/Dataset.jl:98-99`). -/
-def getX (d : Dataset) : Jl (List (List JF)) := selected d.full.columns d.indices
-
-/-- Optional `.y`/`.weights` views (`src/Dataset.jl:100-105`). -/
-def selectedOptional (xs : Option (List JF)) (indices : Option (List Nat)) :
-    Jl (Option (List JF)) :=
+/-- `isnothing(y) ? nothing : y[indices]` (`src/Dataset.jl:116-117`). -/
+def selectOptionalRows (xs : Option (List JF)) (indices : List Nat) : Jl (Option (List JF)) :=
   match xs with
   | none => .ok none
-  | some xs => (selected xs indices).map some
+  | some xs => (selectRows xs indices).map some
 
-/-- Dataset weights, including the SubDataset view (`src/Dataset.jl:103-105,255`). -/
-def getWeights (d : Dataset) : Jl (Option (List JF)) := selectedOptional d.full.weights d.indices
+/-- Values stored by the SubDataset constructor (`src/Dataset.jl:110-119`). -/
+def subDataset (d : Basic) (indices : List Nat) : Jl Dataset := do
+  let columns ← selectRows d.columns indices
+  let y ← selectOptionalRows d.y indices
+  let weights ← selectOptionalRows d.weights indices
+  return ⟨d, some ⟨indices, columns, y, weights⟩⟩
 
--- Source: src/Dataset.jl:100-102
--- elseif prop == :y
---     y = get_full_dataset(d).y
---     return isnothing(y) ? y : view(y, get_indices(d))
-def getTarget (d : Dataset) : Jl (Option (List JF)) := selectedOptional d.full.y d.indices
+-- Source: src/Dataset.jl:123-124
+-- if prop == :X || prop == :y || prop == :weights
+--     return getfield(d, prop)
+def getX (d : Dataset) : Jl (List (List JF)) := .ok (d.batch.elim d.full.columns Batch.columns)
+
+def getWeights (d : Dataset) : Jl (Option (List JF)) :=
+  .ok (d.batch.elim d.full.weights Batch.weights)
+
+def getTarget (d : Dataset) : Jl (Option (List JF)) := .ok (d.batch.elim d.full.y Batch.y)
 
 /-- The target array assertion in `_eval_loss` (`src/LossFunctions.jl:132,137`). -/
 def getY (d : Dataset) : Jl (List JF) := do
@@ -407,7 +420,7 @@ def getY (d : Dataset) : Jl (List JF) := do
   | some y => pure y
   | none => throw (.errorException "TypeError: dataset.y is not an AbstractArray")
 
-/-- `is_weighted` (`src/Dataset.jl:255`); SubDataset forwards absence unchanged. -/
+/-- `is_weighted` (`src/Dataset.jl:274`); a SubDataset keeps absent weights absent. -/
 def isWeighted (d : Dataset) : Jl Bool := (getWeights d).map Option.isSome
 
 /-- Floating sum used by `mean`/`sum` (`src/LossFunctions.jl:58-72`). -/

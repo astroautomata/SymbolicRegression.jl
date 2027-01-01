@@ -71,17 +71,22 @@ def entries : List Entry := [
     preconditions := "Empty homogeneous ordinary one-based vectors and SR batch views, excluding OffsetArrays and custom axes (src/SymbolicRegression.jl:481-489; src/Dataset.jl:97-105).",
     status := .proven, prop := ``empty_mean, thm := some ``empty_mean_holds },
   { id := "loss-batch-fields", juliaFile := "src/Dataset.jl"
-    juliaFns := ["batch", "getproperty", "get_indices", "get_full_dataset", "is_weighted"]
-    statement := "An explicit batch counts its signed indices and reads the corresponding columns, targets and weights in order, preserving absent fields and bounds failures."
-    preconditions := "None."
-    status := .todo, prop := ``batch_fields
-    notes := "Proved against an unfaithful model; needs re-proof. Represent parent and index object addresses and one-based view axes; check view bounds before reads while preserving absent targets and weights." },
+    juliaFns := ["batch", "SubDataset", "getproperty", "get_indices", "get_full_dataset"]
+    statement := "Batch construction succeeds exactly when every index is in bounds for the columns and for each present target and weight vector, and otherwise throws BoundsError. The batch then counts its indices and reads the selected columns, targets and weights, preserving absent fields."
+    preconditions := "The arrays of the dataset and the index vector exist."
+    status := .proven, prop := ``batch_fields, thm := some ``batch_fields_holds },
   { id := "loss-batch-order", juliaFile := "src/Dataset.jl"
     juliaFns := ["batch", "getproperty"]
-    statement := "For explicit and sampled batches, at every position of each present field the selected sample corresponds to the index at that position, including repetitions."
-    preconditions := "Indices valid for the respective field."
-    status := .todo, prop := ``batch_order
-    notes := "Proved against an unfaithful model; needs re-proof. Bind rand(rng, 1:dataset.n, batch_size) to the preserved index-vector address, draw cursor and allocation/empty-range failures." },
+    statement := "For explicit and sampled batches, at every position of each present field the selected sample corresponds to the index at that position, including repetitions. A sampled batch keeps the drawn indices and the advanced generator state."
+    preconditions := "The arrays of the dataset and any supplied index vector exist; construction succeeds."
+    status := .proven, prop := ``batch_order, thm := some ``batch_order_holds,
+    notes := "rand is an arbitrary stateful callback, so its distribution and its own failures are not modelled here." },
+  { id := "loss-batch-independent", juliaFile := "src/Dataset.jl"
+    juliaFns := ["SubDataset", "batch", "get_indices"]
+    statement := "A batch shares no index, column, target or weight array with the caller. Later writes to the caller's indices or the full dataset leave the batch's indices and rows unchanged, and construction or later writes to the batch leave the full dataset and the caller's indices unchanged."
+    preconditions := "The arrays of the dataset and the index vector exist; construction succeeds."
+    status := .proven, prop := ``batch_independent, thm := some ``batch_independent_holds,
+    notes := "extra is forwarded from the full dataset, so its arrays are shared." },
   { id := "loss-evaluator-explicit", juliaFile := "src/LossFunctions.jl"
     juliaFns := ["evaluator"]
     statement := "When the four-argument objective matches, it receives the full dataset and supplied index vector, regardless of the stored batch indices."
