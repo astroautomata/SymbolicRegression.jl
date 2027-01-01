@@ -199,4 +199,179 @@ def initial_baseline : Prop :=
       one (match legacy with | none => lossType | some (_, ty) => ty) =
         .ok dataset.fields.baselineLoss
 
+/-- The recorded mean depends on the targets and weights, without evaluating a loss. -/
+def dataset_average : Prop :=
+  ∀ (a : Data.In) units rx ry ty dep one built,
+    Data.construct a units rx ry ty dep one = .ok built →
+    (∀ y, a.y = some y → a.featuresNumeric = true → a.targetSubtype = true →
+      a.matrix.ncols = y.length →
+      (∀ w, a.weights = some w → w.length = y.length) →
+      built.fields.avgY = some (targetAverage y a.weights)) ∧
+    (a.y = none ∨ a.featuresNumeric = false ∨ a.targetSubtype = false →
+      built.fields.avgY = none)
+
+private theorem successTail {A B : Type} {stage : Except Data.ConstructionError A}
+    {tail : A → Except Data.ConstructionError B} {out : B}
+    (h : stage >>= tail = .ok out) : ∃ v, tail v = .ok out := by
+  cases stage with
+  | error e => cases h
+  | ok a => exact ⟨a, h⟩
+
+private theorem successBind {A B : Type} (v : A) (tail : A → Except Data.ConstructionError B) :
+    Except.ok v >>= tail = tail v := rfl
+
+private theorem constructorAverage {a : Data.In} {units rx ry ty dep one built avg}
+    (h : datasetTargetAverage a.matrix.ncols a.y a.weights a.featuresNumeric
+      a.targetSubtype = .ok avg)
+    (hb : Data.construct a units rx ry ty dep one = .ok built) :
+    built.fields.avgY = avg := by
+  simp only [Data.construct, h, Except.mapError, successBind] at hb
+  repeat' first
+    | (solve | cases hb; rfl)
+    | obtain ⟨_, hb⟩ := successTail hb
+    | split at hb
+    | contradiction
+
+theorem dataset_average_holds : dataset_average := by
+  intro a units rx ry ty dep one built hb
+  constructor
+  · intro y hy hnum hsub hn hw
+    apply constructorAverage _ hb
+    cases h : a.weights with
+    | none => simp [datasetTargetAverage, hy, hnum, hsub, hn, targetAverage]
+    | some w =>
+      simp [datasetTargetAverage, hy, hnum, hsub, ← hw w h, targetAverage, Except.map]
+  · intro h
+    apply constructorAverage _ hb
+    rcases h with h | h | h
+    · simp [datasetTargetAverage, h]
+    · cases a.y <;> simp [datasetTargetAverage, h]
+    · cases a.y <;> simp [datasetTargetAverage, h]
+
+private def constructedMean (a : Data.In) : Except Data.ConstructionError (Option JF) :=
+  let units : Data.UnitServices := ⟨pure, pure, pure, pure, fun _ => .ok none, fun _ => .ok none⟩
+  (Data.construct a units (.ok ()) (.ok ()) none none (fun _ => .ok (.fin 1))).map
+    fun built => built.fields.avgY
+
+example :
+    let y : List JF := [.fin 2, .fin 4]
+    let w : List JF := [.fin 1, .fin 3]
+    let a : Data.In := { matrix := columnsMatrix [[.fin 1], [.fin 2]], y := some y }
+    a.matrix.ncols = y.length ∧ w.length = y.length ∧ a.featuresNumeric = true ∧
+      a.targetSubtype = true ∧
+      constructedMean a = .ok (some (.fin 3)) ∧
+      constructedMean { a with weights := some w } = .ok (some (.fin 7 / .fin 2)) ∧
+      constructedMean { a with weights := some [.fin 2] } = .ok (some (.fin 6)) ∧
+      constructedMean { a with y := none } = .ok none ∧
+      constructedMean { a with featuresNumeric := false } = .ok none ∧
+      constructedMean { a with targetSubtype := false, weights := some [] } = .ok none :=
+  by decide +kernel
+
+private def averageElementwise (avg : JF) (y : List JF) (d : Basic) (f : Elementwise) : Jl JF :=
+  let predictions := List.replicate y.length avg
+  let score := match d.weights with
+    | none => lossArray predictions y f d.targetSameType
+    | some w => weightedLoss predictions y w f (d.targetSameType && d.weightsSameType)
+  score.map d.lossPrecision.round
+
+private def storedBaseline (score : Jl JF) : Jl (JF × Bool) :=
+  score.map fun value => if value.valid then (value, true) else (.fin 1, false)
+
+private theorem numericBaselineStore {d : Dataset} {o : Options} {score : Jl JF}
+    (hd : d.indices = none) (hs : numericBaselineScore o d = (score, d)) :
+    (updateBaselineLoss d o).map (fun after => (after.full.baselineLoss, after.full.useBaseline)) =
+      storedBaseline score := by
+  obtain ⟨d, indices⟩ := d
+  cases hd
+  cases score with
+  | error err => simp [updateBaselineLoss, updateBaselineFields, hs, storedBaseline, Except.map]
+  | ok v =>
+    cases hf : v.valid <;>
+      simp [updateBaselineLoss, updateBaselineFields, hs, storedBaseline, Except.map, hf] <;> rfl
+
+/-- Default loss uses the constant predictor independently of expression type.
+A custom objective uses a constant Expression, with the node objective taking priority. -/
+def baseline_average : Prop :=
+  ∀ (d : Dataset) (o : Options) (y : List JF),
+    let avg := targetAverage y d.full.weights
+    let stored := (updateBaselineLoss d o).map (fun d => (d.full.baselineLoss, d.full.useBaseline))
+    d.indices = none → d.full.y = some y → d.full.columns.length = y.length →
+    d.full.avgY = some avg →
+    (o.lossFunction = none → o.lossFunctionExpression = none →
+      stored = storedBaseline (averageElementwise avg y d.full o.elementwise)) ∧
+    (o.expressionSubtype = true →
+      ∀ metadata, o.createExpression avg d = .ok (.expression (.const avg) metadata) →
+      (∀ f, o.lossFunction = some f →
+        stored = storedBaseline (evaluator f (.node (.const avg)) d none)) ∧
+      (∀ f, o.lossFunction = none → o.lossFunctionExpression = some f →
+        stored = storedBaseline (evaluator f (.expression (.const avg) metadata) d none)))
+
+theorem baseline_average_holds : baseline_average := by
+  intro d o y
+  dsimp only
+  intro hd hy hn ha
+  constructor
+  · intro hl he
+    apply numericBaselineStore hd
+    cases hw : d.full.weights <;>
+      simp [numericBaselineScore, ha, hl, he, baselineScore, hd, hn, predictionLoss,
+        isWeighted, getY, getTarget, getWeights, selectedOptional, selected, hy, hw,
+        averageElementwise, Except.map, Except.bind, Except.pure, bind, pure]
+  · intro ht metadata hc
+    constructor
+    · intro f hl
+      apply numericBaselineStore hd
+      cases h : evaluator f (.node (.const (targetAverage y d.full.weights))) d none <;>
+        simp [numericBaselineScore, ha, hl, ht, baselineScore, hc, evalLoss,
+          processContext, Except.map, Except.bind, Except.pure, bind, pure, Expr.tree, h]
+    · intro f hl he
+      apply numericBaselineStore hd
+      cases h : evaluator f (.expression (.const (targetAverage y d.full.weights)) metadata)
+          d none <;>
+        simp [numericBaselineScore, ha, hl, he, ht, baselineScore, hc, evalLoss,
+          processContext, Except.map, Except.bind, Except.pure, bind, pure, Expr.isExpression, h]
+
+private def baselineExample (weights : Option (List JF)) (average : JF) : Dataset :=
+  ⟨{ columns := [[.fin 1], [.fin 2]], y := some [.fin 2, .fin 4],
+     weights := weights, avgY := some average }, none⟩
+
+example :
+    let d := baselineExample none (.fin 3)
+    let o := { squaredOptions with
+      expressionSubtype := false
+      createExpression := fun _ _ => .error (.methodError "unused builder") }
+    d.indices = none ∧ d.full.y = some [.fin 2, .fin 4] ∧ d.full.columns.length = 2 ∧
+      d.full.avgY = some (targetAverage [.fin 2, .fin 4] d.full.weights) ∧
+      o.lossFunction.isNone = true ∧ o.lossFunctionExpression.isNone = true ∧
+      (updateBaselineLoss d o).map (fun after => after.full.baselineLoss) = .ok (.fin 1) :=
+  by decide +kernel
+
+example :
+    let d := baselineExample (some [.fin 1, .fin 3]) (.fin 7 / .fin 2)
+    d.indices = none ∧ d.full.y = some [.fin 2, .fin 4] ∧ d.full.columns.length = 2 ∧
+      d.full.avgY = some (targetAverage [.fin 2, .fin 4] d.full.weights) ∧
+      squaredOptions.lossFunction.isNone = true ∧ squaredOptions.lossFunctionExpression.isNone = true ∧
+      (updateBaselineLoss d squaredOptions).map (fun after => after.full.baselineLoss) =
+        .ok (.fin 3 / .fin 4) :=
+  by decide +kernel
+
+example :
+    let d := baselineExample (some [.fin 1, .fin 3]) (.fin 7 / .fin 2)
+    let f : Objective := {
+      accepts4 := fun _ _ _ => false
+      call3 := fun e _ => match e.tree with
+        | .const v => .ok v
+        | _ => .error (.methodError "nonconstant expression")
+      call4 := fun _ _ _ => .error (.methodError "unexpected index") }
+    let o := { squaredOptions with lossFunction := some f, lossFunctionExpression := some f }
+    let avg := targetAverage [.fin 2, .fin 4] d.full.weights
+    d.indices = none ∧ d.full.y = some [.fin 2, .fin 4] ∧ d.full.columns.length = 2 ∧
+      d.full.avgY = some avg ∧ o.expressionSubtype = true ∧
+      o.createExpression avg d = .ok (.expression (.const avg) 0) ∧
+      ((updateBaselineLoss d o).map (fun after => after.full.baselineLoss) = .ok avg) ∧
+      ((updateBaselineLoss d { o with lossFunction := none }).map
+        (fun after => after.full.baselineLoss) = .ok avg) := by
+  dsimp only
+  refine ⟨rfl, rfl, rfl, ?_, rfl, rfl, ?_, ?_⟩ <;> decide +kernel
+
 end SymReg.Loss

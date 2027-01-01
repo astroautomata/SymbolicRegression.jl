@@ -619,7 +619,7 @@ def evaluator (f : Objective) (tree : Expr) (d : Dataset) (idx : Option (List Na
   evaluatorWith Dataset.full Dataset.indices (fun e full _ i => f.accepts4 e full i)
     (fun e original _ => f.call3 e original) (fun e full _ i => f.call4 e full i) tree d () idx
 
-/-- Loss-related option projections (`src/LossFunctions.jl:29-35,129-142,179-188,218-220,282`). -/
+/-- Loss-related option projections (`src/LossFunctions.jl:29-35,116-149,171-196,222-224,268-276`). -/
 structure Options where
   elementwise : Elementwise
   run : Run
@@ -630,6 +630,8 @@ structure Options where
   dimensionalCheck : Expr → Dataset → Jl Bool := fun _ _ => .ok false
   complexity : Member → Jl Int := fun _ => .ok 1
   createExpression : JF → Dataset → Jl Expr := fun v _ => .ok (.expression (.const v) 0)
+  /-- Whether `options.expression_type <: Expression` holds. -/
+  expressionSubtype : Bool := true
   bumper : Bool := false
   takesContext : Bool := true
   turbo : Bool := false
@@ -718,17 +720,38 @@ def evalDispatchWith {m : Type → Type} [Monad m] {X A Raw Flag P : Type}
     let complete ← assertBool flag
     pure (some checked, complete)
 
--- Source: src/LossFunctions.jl:116-145
+-- Source: src/LossFunctions.jl:116-126
+/-
+function _prediction_loss(
+    prediction, dataset::Dataset{T,L}, options::AbstractOptions
+)::L where {T<:DATA_TYPE,L<:LOSS_TYPE}
+    if is_weighted(dataset)
+        return _weighted_loss(
+            prediction, dataset.y::AbstractArray, dataset.weights, options.elementwise_loss
+        )
+    else
+        return _loss(prediction, dataset.y::AbstractArray, options.elementwise_loss)
+    end
+end
+-/
+def predictionLoss (x : List JF) (d : Dataset) (o : Options) : Jl JF := do
+  let loss ← if ← isWeighted d then
+    let y ← getY d
+    let weights ← getWeights d
+    weightedLoss x y (weights.getD []) o.elementwise
+      (d.full.targetSameType && d.full.weightsSameType)
+  else
+    let y ← getY d
+    lossArray x y o.elementwise d.full.targetSameType
+  pure (d.full.lossPrecision.round loss)
+
+-- Source: src/LossFunctions.jl:129-149
 -- eval_context === nothing || reset_index!(eval_context.buffer)
 -- (prediction, completion) = eval_tree_dispatch(tree, dataset, options, eval_context)
 -- if !completion || isnothing(prediction)
 --     return L(Inf)
 -- end
--- loss_val = if is_weighted(dataset)
---     _weighted_loss(prediction, dataset.y::AbstractArray, dataset.weights, options.elementwise_loss)
--- else
---     _loss(prediction, dataset.y::AbstractArray, options.elementwise_loss)
--- end
+-- loss_val = _prediction_loss(prediction, dataset, options)
 -- if regularization
 --     loss_val += dimensional_regularization(tree, dataset, options)
 -- end
@@ -759,15 +782,7 @@ def evalLossDefault (tree : Expr) (d : Dataset) (o : Options) (regularization : 
         pure reply)
       (fun _ out => pure out) pure)
     (fun _ => pure .posInf)
-    (fun x => StateT.lift (do
-      if ← isWeighted d then
-        let y ← getY d
-        let weights ← getWeights d
-        weightedLoss x.toList y (weights.getD []) o.elementwise
-          (d.full.targetSameType && d.full.weightsSameType)
-      else
-        let y ← getY d
-        lossArray x.toList y o.elementwise d.full.targetSameType))
+    (fun x => StateT.lift (predictionLoss x.toList d o))
     regularization (fun loss => StateT.lift (do
       let penalty ← dimensionalRegularization tree d o
       pure (d.full.lossPrecision.round (loss + penalty))))
@@ -915,13 +930,41 @@ structure BaselineFields (R L : Type) where
   loss : L
   enabled : Bool
 
--- Source: src/LossFunctions.jl:257-272
+-- Source: src/LossFunctions.jl:265-279
 /-
-function update_baseline_loss!(
-    dataset::Dataset{T,L}, options::AbstractOptions
-) where {T<:DATA_TYPE,L<:LOSS_TYPE}
-    example_tree = create_expression(init_value(T), options, dataset)
-    baseline_loss = eval_loss(example_tree, dataset, options)
+    (; avg_y) = dataset
+    has_custom_loss =
+        !isnothing(options.loss_function) || !isnothing(options.loss_function_expression)
+    baseline_loss = if isnothing(avg_y) || has_custom_loss
+        # A constant `Expression` predicts its value. Other types, such as templates,
+        # combine subexpressions, so a constant in each one can predict anything.
+        predicts_value = !isnothing(avg_y) && options.expression_type <: Expression
+        value = predicts_value ? avg_y : init_value(T)
+        eval_loss(create_expression(value, options, dataset), dataset, options)
+    else
+        _prediction_loss(fill(avg_y, dataset.n), dataset, options)
+    end
+-/
+def baselineScore {S D T E L : Type}
+    (average : Option T) (custom expressionSubtype : Bool)
+    (init : LossEffect S T) (create : T → D → LossEffect S E)
+    (eval : E → D → LossEffect S L) (predict : T → D → LossEffect S L)
+    (dataset : D) : LossEffect S L :=
+  let evalAt (value : LossEffect S T) := fun s =>
+    match value s with
+    | (.error e, after) => (.error e, after)
+    | (.ok v, after) =>
+      match create v dataset after with
+      | (.error e, after) => (.error e, after)
+      | (.ok tree, after) => eval tree dataset after
+  match average with
+  | none => evalAt init
+  | some avg =>
+    if custom then evalAt (if expressionSubtype then fun s => (.ok avg, s) else init)
+    else predict avg dataset
+
+-- Source: src/LossFunctions.jl:280-288
+/-
     if isfinite(baseline_loss)
         dataset.baseline_loss = baseline_loss
         dataset.use_baseline = true
@@ -932,31 +975,24 @@ function update_baseline_loss!(
     return nothing
 end
 -/
-def updateBaselineFields {S D T E L : Type}
-    (init : LossEffect S T) (create : T → D → LossEffect S E)
-    (eval : E → D → LossEffect S L) (isfinite : L → LossEffect S Bool)
+def updateBaselineFields {S D L : Type}
+    (score : LossEffect S L) (isfinite : L → LossEffect S Bool)
     (one : LossEffect S L) (putLoss : D → L → LossEffect S Unit)
     (putEnabled : D → Bool → LossEffect S Unit) (dataset : D) : LossEffect S Unit :=
   fun s =>
-    match init s with
-    | (.error e, s') => (.error e, s')
-    | (.ok initial, s') =>
-      match create initial dataset s' with
-      | (.error e, s'') => (.error e, s'')
-      | (.ok exampleTree, s'') =>
-        match eval exampleTree dataset s'' with
-        | (.error e, s''') => (.error e, s''')
-        | (.ok loss, s''') =>
-          match isfinite loss s''' with
-          | (.error e, checked) => (.error e, checked)
-          | (.ok finite, checked) =>
-            let (value, ready) := if finite then (.ok loss, checked) else one checked
-            match value with
-            | .error e => (.error e, ready)
-            | .ok baseline =>
-              match putLoss dataset baseline ready with
-              | (.error e, after) => (.error e, after)
-              | (.ok (), after) => putEnabled dataset finite after
+    match score s with
+    | (.error e, after) => (.error e, after)
+    | (.ok loss, after) =>
+      match isfinite loss after with
+      | (.error e, checked) => (.error e, checked)
+      | (.ok finite, checked) =>
+        let (value, ready) := if finite then (.ok loss, checked) else one checked
+        match value with
+        | .error e => (.error e, ready)
+        | .ok baseline =>
+          match putLoss dataset baseline ready with
+          | (.error e, after) => (.error e, after)
+          | (.ok (), after) => putEnabled dataset finite after
 
 -- Source: src/InterfaceDataTypes.jl:11-14
 -- init_value(::Type{T}) where {T<:Number} = zero(T)
@@ -978,12 +1014,21 @@ private def basicBaselineWrite (f : Basic → Basic) : LossEffect Dataset Unit :
   fun d => if d.indices.isSome then (.error (.errorException "setfield!: immutable SubDataset"), d)
     else (.ok (), { d with full := f d.full })
 
-/-- Numeric projection used by the baseline-average counterexample. -/
-def updateBaselineLoss (d : Dataset) (o : Options) : Jl Dataset :=
-  let (out, after) := updateBaselineFields
+/-- Numeric baseline score (`src/LossFunctions.jl:265-279`). -/
+def numericBaselineScore (o : Options) : LossEffect Dataset JF := fun d =>
+  baselineScore d.full.avgY
+    (o.lossFunction.isSome || o.lossFunctionExpression.isSome) o.expressionSubtype
     (initValue (.numeric (fun s => (.ok (.fin 0), s))))
     (fun val _ s => (o.createExpression val s, s))
     (fun e _ s => ((evalLoss e s o).map Prod.fst, s))
+    (fun avg _ s =>
+      let n := (s.indices.map List.length).getD s.full.columns.length
+      (predictionLoss (List.replicate n avg) s o, s))
+    () d
+
+/-- Numeric baseline update (`src/LossFunctions.jl:280-288`). -/
+def updateBaselineLoss (d : Dataset) (o : Options) : Jl Dataset :=
+  let (out, after) := updateBaselineFields (numericBaselineScore o)
     (fun value s => (.ok value.valid, s))
     (fun s => (.ok (.fin 1), s))
     (fun _ value => basicBaselineWrite fun d => { d with baselineLoss := value })

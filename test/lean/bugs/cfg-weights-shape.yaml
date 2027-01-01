@@ -6,7 +6,7 @@ area: "Infrastructure"
 files: ["src/Configure.jl"]
 functions: ["test_dataset_configuration"]
 summary: |-
-  Dataset configuration accepts one weight for several samples despite describing a matching length requirement.
+  A singleton weight broadcasts when Dataset computes the numeric target average. Dataset configuration then accepts one weight for several samples despite describing a matching length requirement.
 likelihood: |-
   PySR default-path likelihood: off, Python validates input weights.
 maybe_intended: ""
@@ -15,20 +15,30 @@ reproducer: |
   using SymbolicRegression: Dataset, test_dataset_configuration
 
   X = reshape([1.0, 2.0, 3.0], 1, :)
-  dataset = Dataset(X, zeros(3); weights=[1.0])
+  y = [2.0, 4.0, 6.0]
+  dataset = Dataset(X, y; weights=[1.0])
   options = Options(; binary_operators=[+])
   result = test_dataset_configuration(dataset, options, 0)
   @assert dataset.n == 3 && length(dataset.weights) == 1
+  @assert dataset.avg_y == 12.0
   @assert result === nothing
+  err = try
+      Dataset(X, y; weights=[1.0, 1.0])
+      nothing
+  catch e
+      e
+  end
+  @assert err isa DimensionMismatch
+  println("Dataset rejected n=3 with two weights: ", typeof(err))
   println("test_dataset_configuration accepted n=3 with one weight; expected dimension rejection")
   println("REPRODUCED cfg-weights-shape")
   println("REPRODUCED cfg-dataset-acceptance")
 runtime:
-  julia_version: "1.12.6"
-  sr_commit: "103f5d4299222fa4af70110f4886ced4f3fdac1b"
+  julia_version: "1.13.4"
+  sr_commit: "8c8880b5b2ecf7651e957c69fe09475fa41bda5b"
   de_version: "2.13.0"
   output: |
-    RUNTIME julia=1.12.6 de=2.13.0
+    Dataset rejected n=3 with two weights: DimensionMismatch
     test_dataset_configuration accepted n=3 with one weight; expected dimension rejection
     REPRODUCED cfg-weights-shape
     REPRODUCED cfg-dataset-acceptance
@@ -37,7 +47,7 @@ expected: |-
 promised_by: |-
   Dataset.jl states that weights have shape (n,); Configure.jl describes the same input dimension.
 cause: |-
-  src/Configure.jl:99-125: Dataset configuration accepts one weight for several samples despite describing a matching length requirement.
+  src/Dataset.jl:183-191 broadcasts a singleton weight when computing the numeric average, but throws DimensionMismatch for unequal nonsingleton lengths. src/Configure.jl:99-125 checks sample and target shapes only.
 possible_fix: "Compare weight length with sample count during dataset validation."
 duplicates:
   issues: []

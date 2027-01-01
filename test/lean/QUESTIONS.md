@@ -48,17 +48,12 @@ warning even when the default objective ignores it.
 
 ## Q4. Baseline constant versus the documented average
 
-`src/LossFunctions.jl:260-263`, `src/Dataset.jl:33-38`:
-`update_baseline_loss!` constructs the constant `init_value(T)`, which is zero
-for numeric types, while `baseline_loss` is documented as the loss of predicting
-`avg_y`.
-
-- Reading A: the baseline should be the documented constant average predictor.
-- Reading B: a zero predictor is deliberately used as a generic expression
-  prototype, including for ordinary numeric Expression datasets.
-
-Modelled as written: evaluate the expression builder at zero. The property
-`loss-baseline-average` compares the implementation with Reading A and is refuted.
+`src/LossFunctions.jl:256-288`, `src/Dataset.jl:33-38`: the default loss scores
+a filled prediction at `avg_y`, regardless of expression type. A custom
+objective receives a constant Expression at the average when available.
+Without an average, or for a custom objective on a combining expression type,
+the expression builder receives `init_value(T)`. `loss-baseline-average` proves
+the average-predictor behaviour for default and constant-expression custom losses.
 
 ## Q5. Weighted custom elementwise functions
 
@@ -73,19 +68,12 @@ Modelled as Reading A, matching the source and `test/unit/misc/test_losses.jl:10
 Equal-weight agreement is stated for SupervisedLoss or a compatible custom function,
 not arbitrary three-argument functions.
 
-## Q6. Numeric dataset average is always absent
+## Q6. When the dataset records a target average
 
-`src/Dataset.jl:183-191` uses `eltype(y) isa Number`, where `eltype(y)` is a type
-object. For ordinary Float64 vectors the expression is false, so `avg_y` is
-`nothing`, including when sample weights are supplied.
-
-- Reading A: a numeric element type should be recognized with `eltype(y) <: Number`,
-  and the documented weighted or unweighted target average should be recorded.
-- Reading B: numeric target averages are deliberately unavailable.
-
-Modelled as written for numeric datasets. `loss-dataset-average` refutes Reading A's
-documented postcondition. The separate baseline-average counterexample computes the
-mathematical target average directly, so it does not depend on the missing field.
+`src/Dataset.jl:183-191` records the target mean when `T <: Number` and
+`eltype(y) <: T`. It leaves `avg_y` absent without targets or outside this type
+condition. `loss-dataset-average` proves both outcomes for successful construction,
+using the weighted formula when the optional weights match the target length.
 
 ## Q7. Migration count versus candidate-pool size
 
@@ -790,7 +778,7 @@ Documentation check: docs/src/_.md contains no operator-specific relu/gamma/safe
 
 ## Q69. Dataset weights shape omitted by configuration validation
 
-`src/Configure.jl:99-125`, `src/Dataset.jl:170-191`. The configuration error text promises that weights have shape `[rows]`, but its condition checks only X and y. Ordinary numeric Dataset construction also accepts a weight vector with a different length.
+`src/Configure.jl:99-125`, `src/Dataset.jl:169-191`. The configuration error text promises that weights have shape `[rows]`, but its condition checks only X and y. A numeric target mean rejects unequal nonsingleton target and weight lengths; a singleton weight broadcasts successfully.
 
 - Reading A: the configuration validator enforces all three shapes mentioned by its diagnostic.
 - Reading B: callers must separately guarantee the weight shape, despite the diagnostic.

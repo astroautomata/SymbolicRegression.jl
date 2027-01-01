@@ -4,7 +4,7 @@ import DynExpr.Registry.Types
 namespace SymReg.Data
 open DynExpr
 
-/-- The constructor returns DimensionMismatch for target size, and ErrorException for unit size. -/
+/-- The constructor returns DimensionMismatch for target or broadcast shape errors. -/
 inductive ConstructionError where
   | dimensionMismatch (message : String)
   | julia (error : JlError)
@@ -121,6 +121,10 @@ structure In where
   extra : FillValue Nat := .namedTuple []
   xUnits : Option (List Nat) := none
   yUnits : Option Nat := none
+  /-- Whether `T <: Number` holds. -/
+  featuresNumeric : Bool := true
+  /-- Whether `eltype(y) <: T` holds when targets are present. -/
+  targetSubtype : Bool := true
 
 def In.withDefaultDisplay (a : In) : In := { a with displayNames := a.names }
 
@@ -207,7 +211,7 @@ function Dataset(
         display_variable_names, ["x$(subscriptify(i))" for i in 1:nfeatures]
     )
     y_variable_name = @something(y_variable_name, ("y" ∉ variable_names) ? "y" : "target")
-    avg_y = if y === nothing || !(eltype(y) isa Number)
+    avg_y = if y === nothing || !(T <: Number && eltype(y) <: T)
         nothing
     else
         if weights !== nothing
@@ -281,27 +285,33 @@ end
 -/
 -- requireX/requireY perform Julia's one-based-indexing checks; baseline performs one(out_loss_type).
 -- A deprecated keyword repeats the same checks after emitting its warning, selecting its own type.
--- eltype(y) is a type object, so the arithmetic branch for avg_y is unreachable.
 def construct (a : In) (units : UnitServices) (requireX requireY : Jl Unit)
     (lossType : Option Nat) (deprecatedLossType : Option (Jl Unit × Option Nat))
     (baseline : Option Nat → Jl JF) : Except ConstructionError Built := do
   jl requireX
-  if a.y.isSome then jl requireY
+  let requireTargetIndex : Except ConstructionError Unit :=
+    if a.y.isSome then jl requireY else pure ()
+  requireTargetIndex
   let lossType ← match deprecatedLossType with
     | none => pure lossType
     | some (warn, ty) => do
       jl warn
       jl requireX
-      if a.y.isSome then jl requireY
+      requireTargetIndex
       pure ty
   let n := a.matrix.ncols
   let nfeatures := a.matrix.nrows
-  if let some y := a.y then
-    if y.length ≠ n then
-      throw (.dimensionMismatch s!"Number of samples in `X` (size(X, 2) = {n}) does not match the length of `y` ({y.length}). `X` should have shape (nfeatures, nsamples).")
+  (match a.y with
+    | some y =>
+      if y.length ≠ n then
+        throw (.dimensionMismatch s!"Number of samples in `X` (size(X, 2) = {n}) does not match the length of `y` ({y.length}). `X` should have shape (nfeatures, nsamples).")
+      else pure ()
+    | none => pure ())
   let names := a.names.getD ((List.range nfeatures).map fun i => s!"x{i+1}")
   let display := a.displayNames.getD ((List.range nfeatures).map fun i => "x" ++ subscript (i+1))
   let yName := a.yName.getD (if names.contains "y" then "target" else "y")
+  let avg ← (SymReg.Loss.datasetTargetAverage n a.y a.weights
+    a.featuresNumeric a.targetSubtype).mapError ConstructionError.dimensionMismatch
   let b ← jl (baseline lossType)
   let ySi ← jl (units.ySi a.yUnits)
   let ySym ← jl (units.ySym a.yUnits)
@@ -312,8 +322,10 @@ def construct (a : In) (units : UnitServices) (requireX requireY : Jl Unit)
   jl (checkUnits nfeatures xSi)
   let columns := (List.range n).map fun j => (List.range nfeatures).map fun i =>
     a.matrix.data[j*nfeatures+i]?.getD (.fin 0)
-  let fields := (SymReg.Loss.numericDataset columns a.y a.weights).full
-  pure ⟨{ fields with baselineLoss := b, xUnits := xSi.isSome, yUnits := ySi.isSome },
+  let fields : SymReg.Loss.Basic := {
+    columns := columns, y := a.y, weights := a.weights, avgY := avg, baselineLoss := b,
+    xUnits := xSi.isSome, yUnits := ySi.isSome }
+  pure ⟨fields,
     a.matrix, a.index, names, display, yName, a.extra, xSi, ySi, xSym, ySym⟩
 
 -- Source: src/Dataset.jl:292-294

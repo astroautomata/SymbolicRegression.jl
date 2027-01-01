@@ -21,13 +21,13 @@ def entries : List Entry := [
     status := .proven, prop := ``ineligible_floor, thm := some ``ineligible_floor_holds },
   { id := "loss-baseline-finite", juliaFile := "src/LossFunctions.jl"
     juliaFns := ["update_baseline_loss!"]
-    statement := "For a basic dataset, successful configured baseline evaluation at numeric zero stores its finite loss unchanged and enables baseline use."
-    preconditions := "The Number fallback selects zero(T), the configured builder succeeds, and the Float16, Float32 or Float64 loss is finite."
+    statement := "A successful finite baseline score is stored unchanged and enables baseline use."
+    preconditions := "BasicDataset; the baseline score succeeds and returns a representable finite floating loss."
     status := .proven, prop := ``baseline_finite, thm := some ``baseline_finite_holds },
   { id := "loss-baseline-nonfinite", juliaFile := "src/LossFunctions.jl"
     juliaFns := ["update_baseline_loss!"]
-    statement := "For a basic dataset, successful configured baseline evaluation at numeric zero returning NaN or either infinity disables baseline use and stores one."
-    preconditions := "The Number fallback selects zero(T), the configured builder succeeds, and the Float16, Float32 or Float64 loss is NaN or either infinity."
+    statement := "A baseline score of NaN or either infinity disables baseline use and stores one."
+    preconditions := "BasicDataset; the baseline score succeeds and returns a nonfinite floating loss."
     status := .proven, prop := ``baseline_nonfinite, thm := some ``baseline_nonfinite_holds },
   { id := "loss-dispatch-missing", juliaFile := "src/LossFunctions.jl"
     juliaFns := ["eval_tree_dispatch"]
@@ -189,7 +189,7 @@ def entries : List Entry := [
   { id := "loss-baseline-frame", juliaFile := "src/LossFunctions.jl"
     juliaFns := ["update_baseline_loss!"]
     statement := "Relative to the state after callbacks, the updater preserves the BasicDataset's column, target and weight references and recorded mean, and makes no direct writes to their contents or to other datasets."
-    preconditions := "BasicDataset; updater succeeds."
+    preconditions := "BasicDataset; scoring, the finiteness check and any fallback to one succeed."
     status := .proven, prop := ``baseline_frame, thm := some ``baseline_frame_holds },
   { id := "loss-member-tree", juliaFile := "src/LossFunctions.jl"
     juliaFns := ["get_tree_from_member"]
@@ -261,8 +261,8 @@ def entries : List Entry := [
     status := .proven, prop := ``deprecated_context, thm := some ``deprecated_context_holds },
   { id := "loss-baseline-update", juliaFile := "src/LossFunctions.jl"
     juliaFns := ["update_baseline_loss!"]
-    statement := "The BasicDataset updater initializes the input value and then constructs and evaluates the configured expression on the original dataset. It stores and enables a finite result or disables baseline use and stores one of the loss type. A failure before those assignments propagates with callback effects retained and neither assignment made."
-    preconditions := "Stock mutable BasicDataset fields; configured builder and loss dispatch, including return conversion, are delegated."
+    statement := "With an average and default loss, the updater scores the filled prediction directly. Otherwise it builds and scores an expression from the average for a custom loss on a constant-predicting Expression, or from init_value(T) in the fallback cases. A finite score is stored and enabled; a nonfinite score stores one and disables baseline use. Earlier errors retain callback effects and skip the writes."
+    preconditions := "Stock mutable BasicDataset fields; configured builder and score services are delegated."
     status := .proven, prop := ``baseline_update, thm := some ``baseline_update_holds },
   { id := "loss-evaluation-error", juliaFile := "src/LossFunctions.jl"
     juliaFns := ["_eval_loss", "eval_tree_dispatch"]
@@ -276,16 +276,15 @@ def entries : List Entry := [
     status := .proven, prop := ``dimension_empty, thm := some ``dimension_empty_holds },
   { id := "loss-baseline-average", juliaFile := "src/LossFunctions.jl"
     juliaFns := ["update_baseline_loss!"]
-    statement := "Baseline update stores the documented loss of the constant average predictor."
-    preconditions := "Basic numeric dataset; nonempty target array exists."
-    status := .refuted, prop := ``baseline_average, thm := some ``baseline_average_refuted
-    notes := "src/LossFunctions.jl:260 constructs init_value(T)=0 instead of the target average. With y=[2.0,4.0] and squared loss, update_baseline_loss! stores 10.0; predicting the target average 3.0 has loss 1.0. Reproducer loss-baseline-average.jl evaluates both through SR's expression builder." },
+    statement := "Baseline update scores the constant average predictor with the configured weighted or unweighted default loss for any expression type, or with the configured custom objective on a constant Expression."
+    preconditions := "Basic numeric dataset; sample and target lengths agree and the recorded average is the target mean. For a custom objective the builder produces a constant Expression at that mean."
+    status := .proven, prop := ``baseline_average, thm := some ``baseline_average_holds
+    notes := "With a custom objective and a combining expression type, the builder instead receives init_value(T). The selected custom node objective takes priority over a custom expression objective." },
   { id := "loss-dataset-average", juliaFile := "src/Dataset.jl"
     juliaFns := ["Dataset"]
-    statement := "Numeric Dataset construction records the weighted or unweighted average of its target values."
-    preconditions := "Nonempty target array; sample, target and optional weight lengths agree."
-    status := .refuted, prop := ``dataset_average, thm := some ``dataset_average_refuted
-    notes := "src/Dataset.jl:183 tests eltype(y) isa Number. Float64 is a type object, so the condition is false and avg_y is nothing. Dataset(X,[2.0,4.0]).avg_y is nothing rather than 3.0; with weights=[1.0,3.0] it is nothing rather than 3.5." },
+    statement := "Dataset construction records the weighted or unweighted target mean when the feature type is numeric and the target element type is its subtype. Absent or incompatible targets leave the average absent."
+    preconditions := "Constructor succeeds. For the mean formula, sample, target and optional weight lengths agree."
+    status := .proven, prop := ``dataset_average, thm := some ``dataset_average_holds },
   { id := "loss-explicit-index", juliaFile := "src/LossFunctions.jl"
     juliaFns := ["eval_loss", "_eval_loss"]
     statement := "An explicit idx keyword selects the same columns, labels and weights as a SubDataset for the default elementwise objective."

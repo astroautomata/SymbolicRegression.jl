@@ -16,6 +16,10 @@ def constructorChecks : Prop := ∀ (a : In) units rx ry ty dep baseline,
   (∀ y e, a.y = some y → rx = .ok () → ry = .error e → run = .error (.julia e)) ∧
   (∀ y, a.y = some y → rx = .ok () → ry = .ok () → dep = none →
     a.matrix.ncols ≠ y.length → ∃ msg, run = .error (.dimensionMismatch msg)) ∧
+  (∀ y w, a.y = some y → a.weights = some w → rx = .ok () → ry = .ok () → dep = none →
+    a.matrix.ncols = y.length → a.featuresNumeric = true → a.targetSubtype = true →
+    y.length ≠ w.length → y.length ≠ 1 → w.length ≠ 1 →
+    ∃ msg, run = .error (.dimensionMismatch msg)) ∧
   (∀ e, a.y = none → rx = .ok () → dep = none → baseline ty = .error e → run = .error (.julia e)) ∧
   (∀ b ys ysym xs xsym, a.y = none → rx = .ok () → dep = none → baseline ty = .ok b →
     units.ySi a.yUnits = .ok ys → units.ySym a.yUnits = .ok ysym →
@@ -25,7 +29,7 @@ def constructorChecks : Prop := ∀ (a : In) units rx ry ty dep baseline,
 
 theorem constructorChecks_holds : constructorChecks := by
   intro a units rx ry ty dep baseline
-  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
   · intro e hr
     simp [construct, jl, hr, bind, Except.bind, Except.mapError]
   · intro y e hy hr he
@@ -34,13 +38,29 @@ theorem constructorChecks_holds : constructorChecks := by
     refine ⟨s!"Number of samples in `X` (size(X, 2) = {a.matrix.ncols}) does not match the length of `y` ({y.length}). `X` should have shape (nfeatures, nsamples).", ?_⟩
     simp [construct, jl, hy, hx, hr, hd, Ne.symm hn, bind, pure, Except.bind,
       Except.pure, Except.mapError, throw, throwThe, MonadExceptOf.throw]
+  · intro y w hy hw hx hr hd hn hT hsub hdiff hy1 hw1
+    refine ⟨s!"arrays could not be broadcast to a common size: y has length {y.length} and weights has length {w.length}", ?_⟩
+    simp [construct, SymReg.Loss.datasetTargetAverage, jl, hy, hw, hx, hr, hd, hn,
+      hT, hsub, hdiff, hy1, hw1, bind, pure, Except.bind, Except.pure, Except.map, Except.mapError]
   · intro e hy hx hd he
-    simp [construct, jl, hy, hx, hd, he, bind, pure, Except.bind, Except.pure, Except.mapError]
+    simp [construct, SymReg.Loss.datasetTargetAverage, jl, hy, hx, hd, he, bind, pure,
+      Except.bind, Except.pure, Except.mapError]
   · intro b ys ysym xs xsym hy hx hd hb hys hsym hs hxs hn
-    simp [construct, jl, hy, hx, hd, hb, hys, hsym, hs, hxs, hn, checkUnits,
-      checkPresentUnits, bind, pure, Except.bind, Except.pure, Except.mapError]
+    simp [construct, SymReg.Loss.datasetTargetAverage, jl, hy, hx, hd, hb, hys, hsym, hs, hxs,
+      hn, checkUnits, checkPresentUnits, bind, pure, Except.bind, Except.pure, Except.mapError]
 
 example : (SymReg.Loss.columnsMatrix [[.fin 1]]).ncols ≠ ([.fin 1, .fin 2] : List JF).length := by decide
+
+example :
+    let y : List JF := [.fin 1, .fin 2]
+    let w : List JF := [.fin 1, .fin 2, .fin 3]
+    let a : In := {
+      matrix := SymReg.Loss.columnsMatrix [[.fin 1], [.fin 2]]
+      y := some y
+      weights := some w }
+    a.y = some y ∧ a.weights = some w ∧ a.matrix.ncols = y.length ∧
+      a.featuresNumeric = true ∧ a.targetSubtype = true ∧
+      y.length ≠ w.length ∧ y.length ≠ 1 ∧ w.length ≠ 1 := by decide
 
 def unitPresence : Prop :=
   ∀ a d indices, numeric a = .ok d →
@@ -52,13 +72,16 @@ def unitPresence : Prop :=
 theorem unitPresence_holds : unitPresence := by
   intro a d indices h
   cases hx : a.xUnits <;> cases hy : a.yUnits <;> cases ht : a.y <;>
-    simp [numeric, construct, jl, unitIdentity, hx, hy, ht, checkUnits,
+    cases ha : SymReg.Loss.datasetTargetAverage a.matrix.ncols a.y a.weights
+      a.featuresNumeric a.targetSubtype <;>
+    simp only [ht] at ha <;>
+    simp [numeric, construct, jl, unitIdentity, hx, hy, ht, ha, checkUnits,
       checkAbsentUnits, checkPresentUnits, Except.bind, Except.mapError, pure, bind, Except.pure,
       throw, throwThe, MonadExceptOf.throw] at h <;>
     repeat' first | (solve | cases h; simp [hasUnits]) | split at h | contradiction
 
-example : (numeric ⟨SymReg.Loss.columnsMatrix [[.fin 2]], none, none, 1, none, none,
-    none, .namedTuple [], none, some 1⟩).isOk = true := by decide
+example : (numeric { matrix := SymReg.Loss.columnsMatrix [[.fin 2]], y := none,
+                     yUnits := some 1 }).isOk = true := by decide
 
 /-- Independent visitation specification: flatten only named-tuple values. -/
 private def observedArrays (x : FillValue Nat) : List Nat :=
@@ -185,10 +208,10 @@ open DynExpr.Registry
 def entries : List Entry := [
   { id := "dataset-constructor-checks", juliaFile := "src/Dataset.jl",
     juliaFns := ["Dataset", "error_on_mismatched_size"],
-    statement := "Indexing errors take precedence over constructor shape checks. The constructor rejects mismatched target length before baseline initialization and validates the length of the converted SI feature units.",
-    preconditions := "Shape-error clauses require earlier stages to succeed on the nondeprecated path; the SI mismatch clause uses absent targets and supplied converted units."
+    statement := "The constructor checks one-based indexing, target length, numeric target-weight broadcast shape, and converted SI feature-unit length in that order."
+    preconditions := "Shape-error clauses require earlier stages to succeed on the nondeprecated path. The weight clause requires numeric feature type, target subtype, and unequal nonsingleton target and weight lengths. The SI mismatch clause uses absent targets and supplied converted units."
     status := .proven, prop := ``constructorChecks, thm := some ``constructorChecks_holds,
-    notes := "The constructor accepts arbitrary NamedTuple extra payloads and never checks weight length; see cfg-weights-shape." },
+    notes := "The broadcast error precedes baseline initialization and unit construction. A singleton weight still broadcasts; see cfg-weights-shape." },
   { id := "dataset-unit-presence", juliaFile := "src/Dataset.jl",
     juliaFns := ["Dataset", "has_units"],
     statement := "Feature or target units make has_units true for full datasets and batches. Target-only units initialize one dimensionless unit per feature in both representations.",
