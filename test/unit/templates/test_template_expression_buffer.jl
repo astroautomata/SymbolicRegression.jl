@@ -88,3 +88,26 @@
         Node{Float64}(; feature=1); operators, eval_context=buffered_metadata
     )
 end
+
+@testitem "Float64 literal in an argument of a Float32 template" begin
+    using SymbolicRegression
+    using SymbolicRegression.LossFunctionsModule: create_eval_context, eval_loss
+
+    template = @template_spec(expressions = (f,)) do x1, x2
+        f(x1 / 2.0, x2)
+    end
+    options = Options(; binary_operators=[+, *, /, -], expression_spec=template)
+    x1 = ComposableExpression(Node{Float32}(; feature=1); operators=options.operators)
+    x2 = ComposableExpression(Node{Float32}(; feature=2); operators=options.operators)
+    f = ((x1 * x2) * x1) * x2  # too long for a single fused kernel
+    expression = TemplateExpression(
+        (; f); structure=template.structure, operators=options.operators
+    )
+    dataset = Dataset(Float32[2.0 4.0; 3.0 4.0], Float32[9.0, 64.0])
+
+    # `f` is evaluated in Float64, which the Float32 buffer of a search cannot hold.
+    eval_context = create_eval_context(dataset, options, options.maxsize)
+    loss = eval_loss(expression, dataset, options; eval_context)
+    @test loss isa Float32
+    @test loss == 0
+end
