@@ -53,61 +53,32 @@ end
 
 @testitem "Tournament selection handles Inf and NaN costs" begin
     using SymbolicRegression
-    using SymbolicRegression.PopulationModule: _best_of_sample
+    using SymbolicRegression.PopulationModule:
+        _best_of_sample, get_tournament_selection_weights, StatsBase
     using Random
 
-    X = reshape([1.0, 2.0, 3.0, 4.0], 1, :)
-    dataset = Dataset(X, vec(X))
-
-    options_p1 = Options(;
-        binary_operators=[+, *],
-        default_plugins=(),
-        tournament_selection_p=1.0,
-        tournament_selection_n=2,
-        population_size=10,
+    options = Options(;
+        default_plugins=(), tournament_selection_p=0.5, tournament_selection_n=5
     )
-    function make_member(c, options)
-        m = PopMember(dataset, Node{Float64}(; feature=1), options; deterministic=false)
-        m.cost = c
-        return m
+    dataset = Dataset([1.0 2.0], [1.0, 2.0])
+    members = map([NaN, Inf, 1.0, 0.0, -0.0]) do cost
+        member = PopMember(dataset, Node{Float64}(; feature=1), options; deterministic=false)
+        member.cost = cost
+        return member
     end
 
-    @test _best_of_sample(
-        [make_member(NaN, options_p1), make_member(1.0, options_p1)],
-        [1, 2],
-        options_p1;
-        plugin_states=(),
-    ).cost == 1.0
-    @test _best_of_sample(
-        [make_member(NaN, options_p1), make_member(Inf, options_p1)],
-        [1, 2],
-        options_p1;
-        plugin_states=(),
-    ).cost == Inf
-
-    Random.seed!(0)
-    options_ranked = Options(;
-        binary_operators=[+, *],
-        default_plugins=(),
-        tournament_selection_p=0.5,
-        tournament_selection_n=2,
-        population_size=10,
-    )
-    members_inf = [make_member(5.0, options_ranked), make_member(Inf, options_ranked)]
-    picks_inf = count(
-        _ ->
-            _best_of_sample(members_inf, [1, 2], options_ranked; plugin_states=()) ===
-            members_inf[2],
-        1:300,
-    )
-    @test picks_inf > 0
-
-    members_nan = [make_member(5.0, options_ranked), make_member(NaN, options_ranked)]
-    picks_nan = count(
-        _ ->
-            _best_of_sample(members_nan, [1, 2], options_ranked; plugin_states=()) ===
-            members_nan[2],
-        1:300,
-    )
-    @test picks_nan > 0
+    weights = get_tournament_selection_weights(options)
+    seen = falses(5)
+    for seed in 1:256
+        Random.seed!(seed)
+        place = StatsBase.sample(weights)
+        seen[place] && continue
+        seen[place] = true
+        for idxs in ([1, 2, 3, 4, 5], [2, 1, 3, 4, 5])
+            Random.seed!(seed)
+            @test _best_of_sample(members, idxs, options; plugin_states=()) ===
+                members[6 - place]
+        end
+    end
+    @test all(seen)
 end

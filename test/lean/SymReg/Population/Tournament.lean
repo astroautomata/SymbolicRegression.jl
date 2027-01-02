@@ -3,14 +3,12 @@ import DynExpr.Runtime.Errors
 import SymReg.Loss.Core
 
 /-!
-Model of tournament selection in `src/Population.jl` (SymbolicRegression.jl `upstream/master`
-daae84e5): `_sample_indices!`, `get_tournament_selection_weights`, the `StatsBase.sample`
-call that draws the tournament place, `bottomk_fast` (`src/Utils.jl:97-131`) and
-`_best_of_sample` / `best_of_sample`.
+Model of tournament selection in `src/Population.jl`: `_sample_indices!`,
+`get_tournament_selection_weights`, the `StatsBase.sample` call that draws the
+tournament place, and `_best_of_sample` / `best_of_sample`.
 
-Costs are `Float64` values modelled by DE's `JF` (NaN and infinities matter here). The
-selection weights are modelled with exact rational arithmetic (no rounding). Random draws are
-abstract streams quantified over in every property.
+Costs use DE's `JF`, which represents NaN and infinities and identifies signed zeros.
+Selection weights use exact rational arithmetic. Random draws are abstract streams.
 -/
 
 namespace SymReg.Population
@@ -18,8 +16,7 @@ open DynExpr
 
 /-! ## Float comparisons -/
 
-/-- Julia `<` on `Float64` (IEEE): every comparison involving NaN is false. Used by
-`src/Population.jl:207` and `src/Utils.jl:117,122`. -/
+/-- Julia `<` on `Float64` (IEEE): every comparison involving NaN is false. -/
 def flt : JF → JF → Bool
   | .nan, _ => false
   | _, .nan => false
@@ -30,7 +27,7 @@ def flt : JF → JF → Bool
   | .fin _, .posInf => true
   | .posInf, _ => false
 
-/-- Julia `isless` on `Float64`, the default order of `sortperm` (`src/Population.jl:254`):
+/-- Julia `isless` on `Float64`, the default order of `sortperm` (`src/Population.jl:274`):
 the IEEE order with NaN after every other value. -/
 def isless : JF → JF → Bool
   | .nan, _ => false
@@ -350,9 +347,9 @@ def rpow (x : Rat) : Nat → Rat
   | 0 => 1
   | k + 1 => rpow x k * x
 
-/-- `get_tournament_selection_weights(options)`, `src/Population.jl:224-234`:
+/-- `get_tournament_selection_weights(options)`, `src/Population.jl:244-254`:
 `k = collect(0:(n - 1)); prob_each = p * ((1 - p) .^ k)`. The per-task cache
-(`get!(CACHED_WEIGHTS[], (n, p))`, line 228) is keyed on exactly the inputs `(n, p)`, so a hit
+(`get!(CACHED_WEIGHTS[], (n, p))`, line 248) is keyed on exactly the inputs `(n, p)`, so a hit
 returns these same weights. Exact arithmetic. -/
 def tournamentWeights (n : Nat) (p : Rat) : List Rat :=
   (List.range n).map fun k => p * rpow (1 - p) k
@@ -462,7 +459,7 @@ def sbBackoff (w : List Rat) : Nat → Jl Nat
   | i + 1 => if w.getD i 1 = 0 then sbBackoff w i else pure (i + 1)
 
 /-- `StatsBase.sample(wv)` with uniform draw `u = rand()` (StatsBase `src/sampling.jl:586-605`),
-the tournament place of `src/Population.jl:200`. `isfinite(wsum)` always holds for exact
+the tournament place of `src/Population.jl:208`. `isfinite(wsum)` always holds for exact
 weights. -/
 def sbSample (w : List Rat) (u : Rat) : Jl Nat :=
   match w with
@@ -532,40 +529,37 @@ theorem place_range_holds : place_range := by
     exact ⟨k, hk, h1, by omega⟩
   · exact ⟨R.1, rfl, by omega, by omega⟩
 
-/-! ## `bottomk_fast` -/
+/-! ## Ranked tournament -/
 
-/-- Initial buffer entry `(typemax(T), 1)` of `src/Utils.jl:120-121`. -/
+/-- Placeholder for Julia's uninitialized buffer slots. For legal ranks the
+loop assigns every slot before reading it. -/
 def dflt : JF × Nat := (.posInf, 1)
 
-/-- The swap pass `for ki in pos:-1:(firstindex(minval) + 1)` with `else break`
-(`src/Utils.jl:140-147`), written 0-based: compare position `j + 1` with `j` using `isless`,
-stopping as soon as `!isless a.1 b.1`. -/
-def bubble (buf : List (JF × Nat)) : Nat → List (JF × Nat)
-  | 0 => buf
+/-- The `while` loop of `_best_of_sample`, written with zero-based indices.
+Shift entries that sort after `p`, then store `p` in the resulting slot. -/
+def shiftInsert (p : JF × Nat) (buf : List (JF × Nat)) : Nat → List (JF × Nat)
+  | 0 => buf.set 0 p
   | j + 1 =>
-    let a := buf.getD (j + 1) dflt
     let b := buf.getD j dflt
-    if isless a.1 b.1 then bubble ((buf.set (j + 1) b).set j a) j else buf
+    if isless p.1 b.1 then shiftInsert p (buf.set (j + 1) b) j
+    else buf.set (j + 1) p
 
-/-- Body of `_bottomk!` for element `x[i]`, `src/Utils.jl:128-147`, tracking `(buf, filled)`. -/
+/-- One iteration of the ranked loop in `src/Population.jl:219-229`.
+The filled prefix has length `min k (i - 1)`, so `filled < k` models `i <= k`. -/
 def bottomkStep (k : Nat) (st : List (JF × Nat) × Nat) (x : JF) (i : Nat) :
     List (JF × Nat) × Nat :=
   let (buf, filled) := st
   if filled < k then
-    (bubble (buf.set filled (x, i)) filled, filled + 1)
+    (shiftInsert (x, i) buf filled, filled + 1)
   else if isless x (buf.getD (k - 1) dflt).1 then
-    (bubble (buf.set (k - 1) (x, i)) (k - 1), filled)
+    (shiftInsert (x, i) buf (k - 1), filled)
   else
     (buf, filled)
 
-/-- `for i in eachindex(x)` of `src/Utils.jl:128`. -/
 def bottomkGo (k : Nat) : List (JF × Nat) × Nat → List JF → Nat → List (JF × Nat) × Nat
   | st, [], _ => st
   | st, x :: xs, i => bottomkGo k (bottomkStep k st x i) xs (i + 1)
 
-/-- `_bottomk_dispatch(x, Val(k))` for `k ≥ 2` (`src/Utils.jl:119-123`), which
-`bottomk_fast(x, k)` (`src/Utils.jl:97-104`) calls for every `k ≥ 2`: the `(value, index)`
-buffer after scanning `x`. -/
 def bottomk (k : Nat) (x : List JF) : List (JF × Nat) :=
   (bottomkGo k (List.replicate k dflt, 0) x 1).1
 
@@ -588,7 +582,7 @@ private def collectMultipliers {M W : Type} (precision : Loss.LossPrecision) (me
       let (tail, w'') := collectMultipliers precision member rest w'
       (tail.map (value :: ·), w'')
 
--- Source: src/Population.jl:189-195
+-- Source: src/Population.jl:198-204
 -- function adjusted_cost(i)
 --     member = members[idxs[i]]
 --     multipliers = strictmap(options.plugins, plugin_states) do plugin, pstate
@@ -652,15 +646,21 @@ theorem adjusted_one_infinite (precision : Loss.LossPrecision) (before after : N
     (List.replicate before (JF.fin 1) ++ .posInf :: List.replicate after (.fin 1)))) = _
   rw [hprod]
 
-/-- First-place loop `for i in 2:n; isless(cost, best_cost) && ...` of `src/Population.jl:201-206`. -/
+/-- `_first_place_isless` (`src/Population.jl:184-191`) in the shared float model. Its signed-zero test cannot
+fire here because `JF` identifies the two zeros. -/
+def firstPlaceIsless (a b : JF) : Bool := flt a b || (isNaN b && !isNaN a)
+
+theorem firstPlaceIsless_eq (a b : JF) : firstPlaceIsless a b = isless a b := by
+  cases a <;> cases b <;> simp [firstPlaceIsless, isless, isNaN, flt]
+
+/-- First-place scan in `_best_of_sample`. -/
 def firstMinGo : List JF → Nat → Nat → JF → Nat
   | [], _, bi, _ => bi
   | c :: cs, i, bi, bc =>
-    if isless c bc then firstMinGo cs (i + 1) i c else firstMinGo cs (i + 1) bi bc
+    if firstPlaceIsless c bc then firstMinGo cs (i + 1) i c else firstMinGo cs (i + 1) bi bc
 
-/-- Position chosen in the sample by `src/Population.jl:199-211`: for `tournament_winner == 1`
-the first-place loop (`adjusted_cost(1)` on an empty sample throws a `BoundsError`), otherwise
-`bottomk_fast(costs, tournament_winner)[2][end]`. -/
+/-- Position chosen in the sample by `src/Population.jl:209-231`: scan for first
+place (an empty sample throws `BoundsError`), or read the index in the k-th buffer slot. -/
 def chooseIdx (costs : List JF) (winner : Nat) : Jl Nat :=
   if winner = 1 then
     match costs with
@@ -668,7 +668,7 @@ def chooseIdx (costs : List JF) (winner : Nat) : Jl Nat :=
     | c :: cs => pure (firstMinGo cs 2 1 c)
   else pure ((bottomk winner costs).getD (winner - 1) dflt).2
 
--- Source: src/Population.jl:187-212. Each hook sees the member reached through
+-- Source: src/Population.jl:196-232. Each hook sees the member reached through
 -- the live index vector, and the winning position is dereferenced again.
 structure TournamentState (M : Type) where
   members : List M
@@ -763,10 +763,10 @@ theorem bestOfSampleLive_member {M : Type} (state : TournamentState M)
         obtain ⟨i, hi, hmem⟩ := indexRead
         exact ⟨i, hmem, by simpa [hi] using h⟩
 
-/-- `_best_of_sample(members, idxs, options; plugin_states)`, `src/Population.jl:184-213`, with
+/-- `_best_of_sample(members, idxs, options; plugin_states)`, `src/Population.jl:193-233`, with
 `adj` the adjusted cost of a member. `pIsOne` is `p == 1.0`; `place` is the value
 `StatsBase.sample(get_tournament_selection_weights(options))` returns when `p != 1.0`
-(line 200). The adjusted costs are pure, so computing them all up front is equivalent to the
+(line 208). The adjusted costs are pure, so computing them all up front is equivalent to the
 lazy calls of the Julia code. -/
 def bestOfSampleCore {ι : Type} (members : List ι) (idxs : List Nat) (adj : ι → JF)
     (pIsOne : Bool) (place : Nat) : Jl ι := do
@@ -821,34 +821,33 @@ theorem firstMinGo_range : ∀ (cs : List JF) i bi bc, 1 ≤ bi → bi < i →
   | nil => intro i bi bc h1 h2; simp [firstMinGo]; omega
   | cons c cs ih =>
     intro i bi bc h1 h2
-    simp only [firstMinGo]
+    simp only [firstMinGo, firstPlaceIsless_eq]
     split
     · have := ih (i + 1) i c (by omega) (by omega); simp; omega
     · have := ih (i + 1) bi bc h1 (by omega); simp; omega
 
-theorem bubble_mem (P : JF × Nat → Prop) (hd : P dflt) :
-    ∀ j (buf : List (JF × Nat)), (∀ e ∈ buf, P e) → ∀ e ∈ bubble buf j, P e := by
+private theorem shiftInsert_mem (P : JF × Nat → Prop) (hd : P dflt)
+    (p : JF × Nat) (hp : P p) :
+    ∀ j (buf : List (JF × Nat)), (∀ e ∈ buf, P e) → ∀ e ∈ shiftInsert p buf j, P e := by
+  have setMem (buf : List (JF × Nat)) (h : ∀ e ∈ buf, P e) (j : Nat) (q : JF × Nat)
+      (hq : P q) : ∀ e ∈ buf.set j q, P e := by
+    intro e he
+    rcases List.mem_or_eq_of_mem_set he with he | rfl
+    · exact h e he
+    · exact hq
   intro j
   induction j with
-  | zero => intro buf h; simpa [bubble] using h
+  | zero => intro buf h; exact setMem buf h 0 p hp
   | succ j ih =>
     intro buf h
-    simp only [bubble]
-    have hget : ∀ i, P (buf.getD i dflt) := by
-      intro i
+    simp only [shiftInsert]
+    split
+    · apply ih _ (setMem buf h _ _ ?_)
       rw [List.getD_eq_getElem?_getD]
-      cases hx : buf[i]? with
+      cases hx : buf[j]? with
       | none => simpa using hd
       | some x => simpa using h x (List.mem_of_getElem? hx)
-    split
-    · apply ih
-      intro e he
-      rcases List.mem_or_eq_of_mem_set he with he | he
-      · rcases List.mem_or_eq_of_mem_set he with he | he
-        · exact h e he
-        · rw [he]; exact hget j
-      · rw [he]; exact hget (j + 1)
-    · exact h
+    · exact setMem buf h _ p hp
 
 theorem bottomkGo_mem (k n : Nat) : ∀ (xs : List JF) st i, (∀ e ∈ st.1, 1 ≤ e.2 ∧ e.2 ≤ n) →
     1 ≤ i → i + xs.length ≤ n + 1 → ∀ e ∈ (bottomkGo k st xs i).1, 1 ≤ e.2 ∧ e.2 ≤ n := by
@@ -862,17 +861,11 @@ theorem bottomkGo_mem (k n : Nat) : ∀ (xs : List JF) st i, (∀ e ∈ st.1, 1 
     apply ih _ _ _ (by omega) (by simp at hl; omega)
     simp only [bottomkStep]
     split
-    · apply bubble_mem (fun e => 1 ≤ e.2 ∧ e.2 ≤ n) (by simp [dflt]; simp at hl; omega)
-      intro e he
-      rcases List.mem_or_eq_of_mem_set he with he | he
-      · exact h e he
-      · rw [he]; simp at hl ⊢; omega
+    · exact shiftInsert_mem _ (by simp [dflt]; simp at hl; omega)
+        (x, i) (by simp at hl ⊢; omega) _ _ h
     · split
-      · apply bubble_mem (fun e => 1 ≤ e.2 ∧ e.2 ≤ n) (by simp [dflt]; simp at hl; omega)
-        intro e he
-        rcases List.mem_or_eq_of_mem_set he with he | he
-        · exact h e he
-        · rw [he]; simp at hl ⊢; omega
+      · exact shiftInsert_mem _ (by simp [dflt]; simp at hl; omega)
+          (x, i) (by simp at hl ⊢; omega) _ _ h
       · exact h
 
 theorem bottomk_index (k : Nat) (xs : List JF) (hn : 1 ≤ xs.length) :
@@ -947,7 +940,7 @@ theorem firstMinGo_spec : ∀ (cs pre : List JF) (bi : Nat) (bc : JF),
     have hlen : (pre ++ [c]).length = pre.length + 1 := by simp
     have hpre : ∀ t, t < pre.length → (pre ++ [c])[t]? = pre[t]? := by
       intro t ht; rw [List.getElem?_append_left ht]
-    simp only [firstMinGo]
+    simp only [firstMinGo, firstPlaceIsless_eq]
     rw [happ]
     split
     · rename_i hlt
@@ -1202,18 +1195,19 @@ private theorem set_append_right {α : Type} :
     rw [set_append_right xs ys i x (by simp at h; omega)]
     simp [Nat.succ_sub_succ]
 
-private theorem bubble_insertSorted : ∀ (n : Nat) (pre suf : List (JF × Nat)) (p : JF × Nat),
+private theorem shiftInsert_insertSorted :
+    ∀ (n : Nat) (pre suf : List (JF × Nat)) (p old : JF × Nat),
     pre.length = n → pre.Pairwise (fun a b => isless b.1 a.1 = false) →
-    bubble (pre ++ p :: suf) n = insertSorted p pre ++ suf := by
+    shiftInsert p (pre ++ old :: suf) n = insertSorted p pre ++ suf := by
   intro n
   induction n with
   | zero =>
-    intro pre suf p hlen _
+    intro pre suf p old hlen _
     cases pre with
     | nil => rfl
     | cons _ _ => simp at hlen
   | succ n ih =>
-    intro pre suf p hlen hsort
+    intro pre suf p old hlen hsort
     have hne : pre ≠ [] := by intro h; subst h; simp at hlen
     let pre' := pre.dropLast
     let b := pre.getLast hne
@@ -1224,27 +1218,20 @@ private theorem bubble_insertSorted : ∀ (n : Nat) (pre suf : List (JF × Nat))
         ∀ q ∈ pre', isless b.1 q.1 = false := by
       rw [List.pairwise_append] at hsort
       exact ⟨hsort.1, fun q hq => hsort.2.2 q hq b (by simp)⟩
-    have hget1 : ((pre' ++ [b]) ++ p :: suf).getD (n + 1) dflt = p := by
+    have hget : ((pre' ++ [b]) ++ old :: suf).getD n dflt = b := by
       rw [List.getD_eq_getElem?_getD, List.append_assoc, List.singleton_append,
         List.getElem?_append_right (by omega)]
       simp [hlen']
-    have hget0 : ((pre' ++ [b]) ++ p :: suf).getD n dflt = b := by
-      rw [List.getD_eq_getElem?_getD, List.append_assoc, List.singleton_append,
-        List.getElem?_append_right (by omega)]
-      simp [hlen']
-    have hswap : (((pre' ++ [b]) ++ p :: suf).set (n + 1) b).set n p =
-        pre' ++ p :: b :: suf := by
+    have hset (a : JF × Nat) :
+        ((pre' ++ [b]) ++ old :: suf).set (n + 1) a = pre' ++ b :: a :: suf := by
       rw [List.append_assoc, List.singleton_append,
-        set_append_right pre' (b :: p :: suf) (n + 1) b (by omega),
+        set_append_right pre' (b :: old :: suf) (n + 1) a (by omega),
         show n + 1 - pre'.length = 1 by omega]
-      simp only [List.set_cons_succ, List.set_cons_zero]
-      rw [set_append_right pre' (b :: b :: suf) n p (by omega),
-        show n - pre'.length = 0 by omega]
-      simp
-    simp only [bubble, hget1, hget0]
+      rfl
+    simp only [shiftInsert, hget]
     split
     · rename_i hlt
-      rw [hswap, ih pre' (b :: suf) p hlen' hsort'.1,
+      rw [hset, ih pre' (b :: suf) p b hlen' hsort'.1,
         insertSorted_append_of_isless p b pre' hlt]
       simp
     · rename_i hnlt
@@ -1255,7 +1242,7 @@ private theorem bubble_insertSorted : ∀ (n : Nat) (pre suf : List (JF × Nat))
         rcases hq with hq | rfl
         · exact not_isless_trans (hsort'.2 q hq) hnlt'
         · exact hnlt'
-      rw [insertSorted_of_ge p (pre' ++ [b]) hall]
+      rw [hset, insertSorted_of_ge p (pre' ++ [b]) hall]
       simp
 
 private structure BottomkInv (k : Nat) (seen : List JF) (buf : List (JF × Nat)) (filled : Nat) :
@@ -1297,20 +1284,21 @@ private theorem bottomkStep_inv (k : Nat) (hk : 1 ≤ k) (seen : List JF)
     have hfeq : filled = seen.length := by have := inv.hfilled; omega
     have hflen : (buf.take filled).length = filled := by
       rw [List.length_take, inv.hlen]; omega
-    have hsplit : buf.set filled (x, seen.length + 1) =
-        buf.take filled ++ (x, seen.length + 1) :: buf.drop (filled + 1) :=
-      set_eq_take_cons_drop buf filled (x, seen.length + 1) (by rw [inv.hlen]; exact hf)
-    have hbub : bubble (buf.set filled (x, seen.length + 1)) filled =
+    have hbuf : filled < buf.length := by rw [inv.hlen]; exact hf
+    have hshift : shiftInsert (x, seen.length + 1) buf filled =
         insertSorted (x, seen.length + 1) (buf.take filled) ++ buf.drop (filled + 1) := by
-      rw [hsplit]
-      exact bubble_insertSorted filled (buf.take filled) (buf.drop (filled + 1))
-        (x, seen.length + 1) hflen inv.hsort
-    have htake : (bubble (buf.set filled (x, seen.length + 1)) filled).take (filled + 1) =
+      have hsplit : buf = buf.take filled ++ buf[filled] :: buf.drop (filled + 1) := by
+        exact (List.set_getElem_self hbuf).symm.trans
+          (set_eq_take_cons_drop buf filled buf[filled] hbuf)
+      conv => lhs; rw [hsplit]
+      exact shiftInsert_insertSorted filled (buf.take filled) (buf.drop (filled + 1))
+        (x, seen.length + 1) buf[filled] hflen inv.hsort
+    have htake : (shiftInsert (x, seen.length + 1) buf filled).take (filled + 1) =
         insertSorted (x, seen.length + 1) (buf.take filled) := by
-      rw [hbub, List.take_append_of_le_length (by rw [insertSorted_length, hflen]; omega)]
+      rw [hshift, List.take_append_of_le_length (by rw [insertSorted_length, hflen]; omega)]
       exact List.take_of_length_le (by rw [insertSorted_length, hflen]; omega)
     refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-    · rw [hbub, List.length_append, insertSorted_length, hflen, List.length_drop, inv.hlen]; omega
+    · rw [hshift, List.length_append, insertSorted_length, hflen, List.length_drop, inv.hlen]; omega
     · simp only [List.length_append, List.length_singleton]; omega
     · rw [htake]; exact insertSorted_pairwise _ _ inv.hsort
     · rw [htake]; exact insertSorted_nodup_snd _ _ inv.hnodup hfresh
@@ -1362,19 +1350,15 @@ private theorem bottomkStep_inv (k : Nat) (hk : 1 ≤ k) (seen : List JF)
     rw [hlast]
     split
     · rename_i hlt
-      have hset : buf.set (k - 1) (x, seen.length + 1) = pre ++ [(x, seen.length + 1)] := by
-        conv => lhs; rw [hsplit]
-        rw [set_append_right pre [last] (k - 1) _ (by omega), show k - 1 - pre.length = 0 by omega]
-        rfl
-      have hbub : bubble (buf.set (k - 1) (x, seen.length + 1)) (k - 1) =
+      have hshift : shiftInsert (x, seen.length + 1) buf (k - 1) =
           insertSorted (x, seen.length + 1) pre := by
-        rw [hset]
-        simpa using bubble_insertSorted (k - 1) pre [] (x, seen.length + 1) hpre_len hpre_sort
+        rw [hsplit]
+        simpa using shiftInsert_insertSorted (k - 1) pre [] (x, seen.length + 1) last hpre_len hpre_sort
       have hlen' : (insertSorted (x, seen.length + 1) pre).length = k := by
         rw [insertSorted_length, hpre_len]; omega
-      have htake' : (bubble (buf.set (k - 1) (x, seen.length + 1)) (k - 1)).take filled =
+      have htake' : (shiftInsert (x, seen.length + 1) buf (k - 1)).take filled =
           insertSorted (x, seen.length + 1) pre := by
-        rw [hbub]; exact List.take_of_length_le (by omega)
+        rw [hshift]; exact List.take_of_length_le (by omega)
       have hnodup_pre : (pre.map Prod.snd).Nodup := by
         have := inv.hnodup
         rw [htake_eq, hsplit, List.map_append, List.nodup_append] at this
@@ -1382,7 +1366,7 @@ private theorem bottomkStep_inv (k : Nat) (hk : 1 ≤ k) (seen : List JF)
       have hfresh_pre : seen.length + 1 ∉ pre.map Prod.snd := by
         intro hm; apply hfresh
         rw [htake_eq, hsplit, List.map_append]; exact List.mem_append_left _ hm
-      refine ⟨by rw [hbub]; exact hlen', by simp; omega,
+      refine ⟨by rw [hshift]; exact hlen', by simp; omega,
         by rw [htake']; exact insertSorted_pairwise _ _ hpre_sort,
         by rw [htake']; exact insertSorted_nodup_snd _ _ hnodup_pre hfresh_pre, ?_,
         fun h => absurd h (by omega), ?_⟩

@@ -839,14 +839,13 @@ Modelled as written. `pre-invalid-mode-diagnostic` refutes Reading A with `do_pr
 - `src/scripts/fromfile_to_modules.sh` is a historical one-off source migration relying on external `vims` and destructive filesystem rewriting, not loaded by the package. It has no callable SR runtime semantics and no in-scope stable replacement specification.
 - `src/scripts/apply_deprecates.py` is a historical one-off migration targeting nonexistent uppercase `src/Deprecates.jl` and one-line macro declarations, while the current source is lowercase and multiline. It is not loaded by the package. Its external filesystem rewrite is excluded rather than treating an obsolete developer script as a runtime API.
 
-## Q73. NaNs and sentinel values in fast selection
+## Q73. NaNs and infinities in tournament selection
 
-`src/Utils.jl:106-150`.
+`src/Population.jl:209-231`.
 
-- Reading A: fast selection is intended only for finite losses strictly below typemax(T).
-- Reading B: the documented bottom-k operation should retain `isless` ordering and return distinct actual input indices for every legal floating input, including NaN and Inf.
-
-Modelled as written (`bottomk_fast` tracks filled slots explicitly and orders by `isless`, while unused `findmin_fast` was removed), proving `util-bottomk-sentinel` under Reading B.
+Tournament selection uses `isless` order for every place. The ranked loop fills the
+buffer before comparing with the current k-th cost. `pop-tournament-nan` and
+`pop-tournament-rank` cover the first-place and ranked paths.
 
 ## Q74. Tiny positive Poisson rates
 

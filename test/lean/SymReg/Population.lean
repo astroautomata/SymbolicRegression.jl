@@ -71,7 +71,7 @@ def entries : List Entry := [
     statement := "When first place is taken (p == 1.0 or the drawn place is 1) and no sampled adjusted cost L(member.cost) * prod(multipliers) is NaN, the winner has the minimal adjusted cost of the sample and is the first sampled position with that cost."
     preconditions := "Nonempty sample with indices in range; no NaN adjusted cost (NaN is covered by pop-tournament-nan); infinities allowed."
     status := .proven, prop := ``tournament_first_min, thm := some ``tournament_first_min_holds },
-  { id := "pop-tournament-rank", juliaFile := "src/Population.jl", juliaFns := ["_best_of_sample", "bottomk_fast"]
+  { id := "pop-tournament-rank", juliaFile := "src/Population.jl", juliaFns := ["_best_of_sample"]
     statement := "When place k >= 2 is drawn, the winner holds the k-th place of the sample in the isless order of adjusted costs (ties in any order), as documented for tournament_selection_p ('the next fittest with probability p*(1-p), and so forth')."
     preconditions := "Distinct sampled indices in range; 2 <= k <= tournament_selection_n."
     status := .proven, prop := ``tournament_rank, thm := some ``tournament_rank_holds },

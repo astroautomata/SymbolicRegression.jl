@@ -17,7 +17,7 @@ using ..LossFunctionsModule: eval_cost, update_baseline_loss!
 using ..MutationFunctionsModule: gen_random_tree
 using ..PopMemberModule: AbstractPopMember, PopMember
 import ..PopMemberModule: popmember_type
-using ..UtilsModule: bottomk_fast, PerTaskCache, strictmap
+using ..UtilsModule: PerTaskCache, strictmap
 # A list of members of the population, with easy constructors,
 #  which allow for random generation of new populations
 struct Population{
@@ -181,6 +181,15 @@ function best_of_sample(
     )
     return _best_of_sample(pop.members, idxs, options; plugin_states)
 end
+@inline _first_place_isless(cost, best) = isless(cost, best)
+@inline function _first_place_isless(
+    cost::T, best::T
+) where {T<:Union{Float16,Float32,Float64}}
+    # Compare floats directly in the hot scan, with the same NaN and signed-zero order as isless.
+    return (cost < best) | (isnan(best) & !isnan(cost)) |
+           ((cost == best) & signbit(cost) & !signbit(best))
+end
+
 function _best_of_sample(
     members::Vector{P}, idxs::Vector{Int}, options::AbstractOptions; plugin_states::Tuple
 ) where {T,L,N,P<:AbstractPopMember{T,L,N}}
@@ -199,18 +208,26 @@ function _best_of_sample(
         p == 1.0 ? 1 : StatsBase.sample(get_tournament_selection_weights(options))
     chosen_idx = if tournament_winner == 1
         best_i, best_cost = 1, adjusted_cost(1)
-        best_is_nan = isnan(best_cost)
         for i in 2:n
             cost = adjusted_cost(i)
-            if cost < best_cost || (best_is_nan && !isnan(cost))
-                best_i, best_cost = i, cost
-                best_is_nan = false
-            end
+            _first_place_isless(cost, best_cost) && ((best_i, best_cost) = (i, cost))
         end
         best_i
     else
-        # Then, find the member that won that place, given their fitness:
-        bottomk_fast(L[adjusted_cost(i) for i in 1:n], tournament_winner)[2][end]
+        k = tournament_winner
+        best = Vector{Tuple{L,Int}}(undef, k)
+        @inbounds for i in 1:n
+            cost = adjusted_cost(i)
+            if i <= k || isless(cost, best[k][1])
+                j = min(i, k)
+                while j > 1 && isless(cost, best[j - 1][1])
+                    best[j] = best[j - 1]
+                    j -= 1
+                end
+                best[j] = (cost, i)
+            end
+        end
+        best[k][2]
     end
     return members[idxs[chosen_idx]]
 end
