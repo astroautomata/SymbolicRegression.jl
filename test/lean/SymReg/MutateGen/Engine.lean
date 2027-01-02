@@ -2,7 +2,7 @@ import SymReg.MutateGen.Condition
 
 /-!
 The mutation engine of `src/Mutate.jl`: the `mutate!` methods (except the simplify
-handler, `src/Mutate.jl:895-928`, which is an abstract handler here), `next_generation`,
+handler, `src/Mutate.jl:882-915`, which is an abstract handler here), `next_generation`,
 `_next_generation`, `_fire_on_mutation_end!` and `_mutation_weights_scratch`.
 
 Abstraction level:
@@ -117,13 +117,15 @@ abbrev TreeFn (E : Type) := E → RNG → E × Nat
 
 def mul64 (x y : JF) : JF := SymReg.Loss.LossPrecision.round .float64 (x * y)
 
-/-- Inputs of the backsolve handler (`src/Mutate.jl:749-892`) besides the copy and parent.
-`nodeOf` is `rand(NodeSampler(; tree, filter=Base.Fix2(!==, tree)))` returning a node
-position; `sub t n` is the node object at that position and `splice t n x` is
-`set_child!(parent, x, idx)` with `(parent, idx) = _find_parent(tree, node)`. -/
+/-- Inputs of the backsolve handler (`src/Mutate.jl:748-879`) besides the copy and parent.
+`leaf` models `get_tree(new_tree).degree == 0`. `nodeOf` is
+`rand(NodeSampler(; tree, filter=Base.Fix2(!==, tree)))` returning a node position.
+`validRows t n` is `count(valid_mask)` from masked inversion at that position; the mask
+and target values themselves are abstracted into the fitting callback. `sub t n` is the
+node object at that position and `splice t n x` is `set_child!(parent, x, idx)` with
+`(parent, idx) = _find_parent(tree, node)`. -/
 structure BS (E : Type) where
   isExpression : Bool
-  binaryNode : Bool
   leaf : E → Bool
   sharing : Bool
   hasTarget : Bool
@@ -144,7 +146,7 @@ structure BS (E : Type) where
   evalCost : E → JF × JF
   frac : JF
 
-/-- The improvement gate of `src/Mutate.jl:855-859` (`1e-10` is modelled by `1/10^10`). -/
+/-- The improvement gate of `src/Mutate.jl:853-857` (`1e-10` is modelled by `1/10^10`). -/
 def improvedGate (gate after : JF) : Bool :=
   match gate with
   | .fin g =>
@@ -152,7 +154,7 @@ def improvedGate (gate after : JF) : Bool :=
     jlt after (.fin (g - m / 10000000000))
   | _ => isFinite after
 
-/-- The node loop of the backsolve handler (`src/Mutate.jl:791-888`). `setup` is the node
+/-- The node loop of the backsolve handler (`src/Mutate.jl:788-878`). `setup` is the node
 whose `prepare_backsolve_setup` result is reused (`setup === nothing` before the first). -/
 def bsLoop {E : Type} (b : BS E) (parentCost : JF) :
     Nat → E → Option Nat → JF → RNG → HRes E × RNG
@@ -189,7 +191,7 @@ def bsLoop {E : Type} (b : BS E) (parentCost : JF) :
               ({ out := .child t' ac al, evals := ev, imm := true }, rng)
             else bsLoop b parentCost n (b.splice t' node orig) (some sn) ev rng
 
--- Source: src/Mutate.jl:765-768
+-- Source: src/Mutate.jl:764-767
 /-
     function backsolve_fail(reason)
         trace_mutation_result!(trace, "reject", reason)
@@ -200,10 +202,9 @@ def bsLoop {E : Type} (b : BS E) (parentCost : JF) :
     (trace : Option (String × String)) : HRes E × Option (String × String) :=
   ({ out := .tree t, evals, success := false }, trace.map (fun _ => ("reject", reason)))
 
--- Source: src/Mutate.jl:774-783
+-- Source: src/Mutate.jl:773-780
 def earlyBacksolveRejection {E : Type} (b : BS E) (t : E) : Option String :=
   if !b.isExpression then some "backsolve_unsupported_expression"
-  else if !b.binaryNode then some "backsolve_unsupported_node_type"
   else if b.leaf t then some "backsolve_single_node"
   else if b.sharing then some "backsolve_shared_nodes"
   else if !b.hasTarget then some "backsolve_missing_target"
@@ -231,16 +232,16 @@ theorem backsolveFailureTrace_holds : backsolveFailureTrace := by
   intro E b t previous h
   simp [backsolvePrecheck, earlyBacksolveRejection, h]
 
-/-- Backsolve mutation, including the early failures at src/Mutate.jl:774-783. -/
+/-- Backsolve mutation, including the early failures at src/Mutate.jl:773-780. -/
 def backsolveH {E : Type} (b : BS E) (parent : Member E) (t : E) (rng : RNG) : HRes E × RNG :=
-  if !b.isExpression || !b.binaryNode || b.leaf t || b.sharing || !b.hasTarget || !b.hasOps then
-    ((backsolveFail t (.fin 0) ((earlyBacksolveRejection b t).getD "backsolve_missing_operators") none).1, rng)
-  else bsLoop b parent.cost b.nodeAttempts t none (.fin 0) rng
+  match earlyBacksolveRejection b t with
+  | some reason => ((backsolveFail t (.fin 0) reason none).1, rng)
+  | none => bsLoop b parent.cost b.nodeAttempts t none (.fin 0) rng
 
 /-- An abstract `mutate!` method: given the parent member, the copy and the attempt number. -/
 abbrev Handler (E : Type) := Member E → E → Nat → RNG → HRes E × Nat
 
-/-- The tree-level functions the `mutate!` methods call (`src/Mutate.jl:609-991`), with
+/-- The tree-level functions the `mutate!` methods call (`src/Mutate.jl:608-978`), with
 `options`, `nfeatures` and `curmaxsize` fixed for the call. `optimize t` is
 `optimize_constants(dataset, member, options)` on a member with tree `t`, which is the only
 field it reads (`src/ConstantOptimization.jl:147-243`): `none` resets the constants
@@ -272,7 +273,7 @@ def treeStep {E : Type} (f : TreeFn E) (t : E) (rng : RNG) : HRes E × RNG :=
   ({ out := .tree t' }, adv rng d)
 
 /-- `mutate!(new_tree, parent_member, mutation, options; ...)` dispatched on the kind
-(`src/Mutate.jl:605-991`). `scale` is `context.scale` for `ConstantMutation`. -/
+(`src/Mutate.jl:604-978`). `scale` is `context.scale` for `ConstantMutation`. -/
 def mutateH {E : Type} (mf : MF E) (k : Kind) (scale : JF) (parent : Member E) (t : E)
     (attempt : Nat) (rng : RNG) : Jl (HRes E × RNG) :=
   match k with

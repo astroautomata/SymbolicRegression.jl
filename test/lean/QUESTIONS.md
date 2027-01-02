@@ -929,12 +929,13 @@ Modelled as Reading A, matching the source comment. The theorem quantifies over 
 
 ## Q80. What a valid row of `eval_inverse_tree_array_masked` promises
 
-`src/EvaluateInverse.jl:102-120`. The docstring says row `i` is valid "only if" every inversion step and every sibling value is finite. The code marks a row valid exactly when that holds. Finite steps do not imply that the rewritten tree reproduces the target: `Fix2(/, 0)` inverts `y` to `y * 0 = 0`, so for `x1 / x2` with `x2 = 0` the row is valid with value 0 although `0 / 0 = NaN`.
+`src/EvaluateInverse.jl:102-120`. The docstring requires finite targets, inverse results and sibling outputs. Under value-independent inverse availability at each slot, `einv-masked-row-spec` proves exactly that rule at any arity. The modeled built-ins, including `fma`, satisfy the availability condition (`inv-dispatch-type`).
 
-- Reading A: valid only means "all steps finite"; reproduction is not promised.
-- Reading B: a valid row is a row whose inverted value reproduces the target (the purpose of the inversion, `src/EvaluateInverse.jl:68-79`, and of feeding the targets to the backsolve fit).
+A user inverse can return `NoInverse` on a row whose sibling is already masked. The loop still visits that row, and one `NoInverse` clears the entire mask (`src/EvaluateInverse.jl:277-280,301-306`). The [four-argument reproducer](repro/einv-row-completeness.jl) shows the loss of a valid row. The same behavior occurs with value-dependent binary `Fix1` or `Fix2` lookup. Unary lookup sees only the fixed operator. `einv-masked-row-sound` proves that changing inverse availability across rows cannot incorrectly mark a row valid.
 
-Modelled Reading B for `einv-mask-sound` (refuted). `einv-masked-row-spec` proves the code matches Reading A, and `einv-right-inverse-reproduces` proves Reading B for operators that are right inverses wherever finite.
+Reproduction is a separate property. `einv-right-inverse-reproduces` proves it in exact arithmetic when each local inverse undoes its operator on finite inputs. `einv-exact-ops-reproduce` proves that law for `neg`, `inv`, `+`, `-`, `*`, `fma` and a user-defined four-argument operator. The reciprocal at target zero, multiplication by zero, and inversion of either `fma` factor when the other is zero yield nonfinite inverse values and are masked out. `einv-mask-sound` remains refuted: when the divisor is zero, solving for a division's numerator can return zero and accept the row, but the rewritten division is `0 / 0`. Solving for the divisor also accepts zero when the numerator is zero and the target is nonzero.
+
+Floating-point reproduction is outside the exact arithmetic proof. For example, solving `fma(x, 1.0, 1e16) = 1.0` returns the finite candidate `-1e16`, which evaluates to `0.0`. Overflow can also reject an attainable target: with `m = floatmax(Float64)`, `fma(m, 2.0, -m) = m`, but the inverse for the third slot computes `m - m * 2.0 = -Inf`.
 
 ## Q81. Inverse of `Fix2(safe_pow, a)` on negative bases
 
@@ -968,7 +969,7 @@ Modelled Reading A: no refutation is claimed. Properties state what the code doe
 **Already covered elsewhere.**
 
 - `src/MutationFunctions.jl` `backsolve_rewrite_random_node`: `mut-backsolve-rewrite`.
-- `src/Mutate.jl` `mutate!(..., ::BacksolveMutation, ...)`: `mutgen-bs-success`, `mutgen-bs-restore`.
+- `src/Mutate.jl` `mutate!(..., ::BacksolveMutation, ...)`: `mutgen-bs-precheck-degree` proves the precheck has no upper-degree limit; `mutgen-bs-first-inversion` proves the first inversion's rejection path. The successful child and rollback properties `mutgen-bs-success` and `mutgen-bs-restore` remain open.
 - `BacksolveMutation` constructor fields: `mutiface-config-fields`.
 
-**Modelling boundary.** Exact rationals (no rounding, overflow, signed zero); `Complex` element types of `STLSQ_DATA_TYPE` and node degrees above 2 are outside the model; `sqrt`, Cholesky, `eval_tree_array`, `compute_complexity` and `hash` are arbitrary functions with stated hypotheses.
+**Modelling boundary.** Inverse evaluation uses exact rationals, `NaN`, and infinities, with no floating-point rounding, overflow, or signed zero. All plain-node degrees allowed by the tree representation are in scope. Shared nodes, exceptions while looking up a user inverse, and `Complex` element types of `STLSQ_DATA_TYPE` are outside the model. The fit model treats `sqrt`, Cholesky, `eval_tree_array`, `compute_complexity` and `hash` as functions with stated hypotheses.

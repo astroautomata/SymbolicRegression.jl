@@ -12,9 +12,9 @@ signed zero. Base and SpecialFunctions functions (`sin`, `acosh`, `sqrt`, `exp`,
 throws `DomainError`) is representable. Properties that need a fact about one of them state
 it as a hypothesis. SR's own wrappers (`safe_*`, `square`, `cube`, `neg`, `relu`,
 `atanh_clip`, `exp1m`) and Base's exact arithmetic (`+`, `-`, `*`, `/`, `\`, `inv`, `abs`,
-`fma`) are mirrored. User operators carry their InverseFunctions.jl inverse as an optional
-function; it is chosen by the type of the function (`NoInverse` is type-based), so whether it
-exists never depends on the fixed argument values.
+`fma`) are mirrored. Built-in inverse availability depends only on the operator and slot.
+User inverse lookup can also inspect the values captured by `Fix1`, `Fix2`, or `FitExcept`.
+Lookup returns an inverse or `NoInverse`; exceptions during lookup are outside this model.
 -/
 
 namespace SymReg.Backsolve
@@ -109,17 +109,17 @@ inductive UOp where
   | safeLog1p | exp1m | neg | relu | abs | inv
   | user (f : JF → Jl JF) (ifInv : Option (JF → Jl JF))
 
-/-- Binary operators. `user f inv1 inv2`: InverseFunctions.jl inverses of `Fix1(f, a)` and
-`Fix2(f, a)`, as functions of `a`. -/
+/-- Binary operators. A user inverse lookup sees the value captured by `Fix1` or `Fix2`. -/
 inductive BOp where
   | plus | sub | mult | div | safePow | mod
-  | user (f : JF → JF → Jl JF) (ifInv1 ifInv2 : Option (JF → JF → Jl JF))
+  | user (f : JF → JF → Jl JF) (ifInv1 ifInv2 : JF → Option (JF → Jl JF))
 
-/-- Operators of degree three or above, including the dedicated `fma` overload. -/
+/-- Operators of arity three or above. A user inverse lookup sees the selected slot and
+the full tuple stored by `FitExcept`. -/
 inductive TOp where
   | fma
   | user (extraArity : Nat) (f : List JF → Jl JF)
-      (ifInv : Nat → Option (List JF → JF → Jl JF))
+      (ifInv : Nat → List JF → Option (JF → Jl JF))
 
 /-- A unary operator applied to one value. Wrappers mirror `src/Operators.jl:19,50-82,95-130`
 and `src/InverseFunctions.jl:107`. -/
@@ -183,6 +183,11 @@ inductive Op where
   | b (o : BOp)
   | t (o : TOp)
 
+/-- The explicitly modeled SR and Base operators. -/
+def Op.IsBuiltin : Op → Prop
+  | .u (.user ..) | .b (.user ..) | .t (.user ..) => False
+  | _ => True
+
 /-- Arity of an operator. -/
 def Op.arity : Op → Nat
   | .u _ => 1
@@ -219,7 +224,7 @@ def Fn.apply (L : Lib) : Fn → JF → Jl JF
   | .fix2 o a, x => o.eval L x a
   | .fitExcept i o args, x => o.eval (fitExceptArgs i args x)
 
-/-- `approx_inverse(f, ::Val{I}, args)` (`src/InverseFunctions.jl:62-67`): unary operators use
+/-- `approx_inverse(f, ::Val{I}, args)` (`src/InverseFunctions.jl:65-70`): unary operators use
 `approx_inverse(f)`, binary ones `Fix2(f, args[2])` for `I = 1` and `Fix1(f, args[1])` for
 `I = 2`, higher arities `FitExcept{I}(f, args)`. -/
 def route : Op → Nat → List JF → Fn
@@ -227,7 +232,8 @@ def route : Op → Nat → List JF → Fn
   | .b o, i, args => if i = 1 then .fix2 o (args.getD 1 .nan) else .fix1 o (args.getD 0 .nan)
   | .t o, i, args => .fitExcept i o args
 
-/-- `approx_inverse(f)` (`src/InverseFunctions.jl:30-34,72-150`); `none` is `nothing`. -/
+/-- `approx_inverse(f)` (`src/InverseFunctions.jl:30-34,75-155`); `none` is `nothing`.
+Exceptions thrown during delegated lookup are outside this model. -/
 def approxInv (L : Lib) : Fn → Option (JF → Jl JF)
   | .u .sin => some (UOp.safeAsin.eval L)
   | .u .safeAsin => some (UOp.sin.eval L)
@@ -272,14 +278,14 @@ def approxInv (L : Lib) : Fn → Option (JF → Jl JF)
   | .fix2 .safePow a => some (fun x => safePowF L x (JF.div (.fin 1) a))
   | .fix1 .mod _ => none
   | .fix2 .mod _ => none
-  | .fix1 (.user _ g _) a => g.map (fun h => h a)
-  | .fix2 (.user _ _ g) a => g.map (fun h => h a)
+  | .fix1 (.user _ g _) a => g a
+  | .fix2 (.user _ _ g) a => g a
   | .fitExcept i .fma args =>
     if i = 1 then some (fun y => pure (JF.div (JF.sub y (args.getD 2 .nan)) (args.getD 1 .nan)))
     else if i = 2 then some (fun y => pure (JF.div (JF.sub y (args.getD 2 .nan)) (args.getD 0 .nan)))
     else if i = 3 then some (fun y => pure (JF.sub y (JF.mul (args.getD 0 .nan) (args.getD 1 .nan))))
     else none
-  | .fitExcept i (.user _ _ g) args => (g i).map (fun h => h args)
+  | .fitExcept i (.user _ _ g) args => g i args
 
 /-! ## Routing -/
 
@@ -300,7 +306,7 @@ theorem fitExceptArgs_eq (i : Nat) (args : List JF) (x : JF) (hi : 1 ≤ i) :
 /-- `approx_inverse(f, Val(I), args)` inverts the right function: the function value it is
 taken of, called on `x`, is the operator applied to `args` with slot `I` replaced by `x`.
 Binary operators use `Fix2(f, args[2])` for `I = 1` and `Fix1(f, args[1])` for `I = 2`;
-all operators of arity three and above use `FitExcept{I}` (`src/InverseFunctions.jl:47-69`). -/
+all operators of arity three and above use `FitExcept{I}` (`src/InverseFunctions.jl:45-70`). -/
 def routing : Prop :=
   ∀ (L : Lib) (o : Op) (i : Nat) (args : List JF) (x : JF),
     args.length = o.arity → 1 ≤ i → i ≤ o.arity →
@@ -330,22 +336,41 @@ theorem routing_holds : routing := by
 example : ([JF.fin 1] : List JF).length = (Op.u .neg).arity ∧ 1 ≤ 1 ∧ 1 ≤ (Op.u .neg).arity :=
   ⟨rfl, by decide, by decide⟩
 
-/-- Whether an inverse exists depends only on the operator and position, never on the fixed
-argument values (Julia dispatch is on the type of `Fix1`/`Fix2`/`FitExcept`). -/
-theorem approxInv_route_isSome (L : Lib) (o : Op) (i : Nat) (a b : List JF) :
-    (approxInv L (route o i a)).isSome = (approxInv L (route o i b)).isSome := by
-  cases o with
+/-- Inverse availability can vary by slot, but is independent of the argument values. -/
+def StableInverseAvailability (L : Lib) (op : Op) : Prop :=
+  ∀ (i : Nat) (a b : List JF),
+    (approxInv L (route op i a)).isSome = (approxInv L (route op i b)).isSome
+
+theorem unaryInverseAvailability (L : Lib) (o : UOp) :
+    StableInverseAvailability L (.u o) :=
+  fun _ _ _ => rfl
+
+theorem builtinInverseAvailability (L : Lib) (op : Op) (h : op.IsBuiltin) :
+    StableInverseAvailability L op := by
+  intro i a b
+  cases op with
   | u o => rfl
   | b o =>
-    by_cases h : i = 1
-    · cases o <;> simp [route, h, approxInv]
-    · cases o <;> simp [route, h, approxInv]
+    by_cases hI : i = 1 <;> cases o <;> simp_all [Op.IsBuiltin, route, approxInv]
   | t o =>
     cases o with
     | fma =>
       simp only [route, approxInv]
       by_cases h1 : i = 1 <;> by_cases h2 : i = 2 <;> by_cases h3 : i = 3 <;> simp [h1, h2, h3]
-    | user _ f g => simp [route, approxInv]
+    | user _ _ _ => exact False.elim h
+
+theorem fixedBinaryInverseAvailability (L : Lib) (f : JF → JF → Jl JF)
+    (inv1 inv2 : Option (JF → JF → Jl JF)) :
+    StableInverseAvailability L (.b (.user f
+      (fun a => inv1.map (· a)) (fun a => inv2.map (· a)))) := by
+  intro i a b
+  by_cases hI : i = 1 <;> simp [route, hI, approxInv]
+
+theorem fixedHigherInverseAvailability (L : Lib) (k : Nat) (f : List JF → Jl JF)
+    (inv : Nat → Option (List JF → JF → Jl JF)) :
+    StableInverseAvailability L (.t (.user k f (fun i args => (inv i).map (· args)))) := by
+  intro i a b
+  simp [route, approxInv]
 
 /-! ## Right inverses wherever finite -/
 
@@ -360,7 +385,7 @@ def ExactArith : Fn → Prop
 
 /-- For the exactly invertible arithmetic function values, `approx_inverse` exists and is a
 right inverse wherever it returns a finite value: for every finite target `y` with `g(y)`
-finite, `f(g(y)) = y` (`src/InverseFunctions.jl:113,124-129,147-149` and the InverseFunctions.jl
+finite, `f(g(y)) = y` (`src/InverseFunctions.jl:112,124-129,153-155` and the InverseFunctions.jl
 inverse of `inv`). -/
 def exactRightInverse : Prop :=
   ∀ (L : Lib) (f : Fn) (y v : JF), ExactArith f → y.valid = true →
@@ -745,5 +770,130 @@ theorem powInverseComplete_refuted : ¬ powInverseComplete := by
   rw [hnan] at hv
   cases hv
   simp [JF.valid] at hval
+
+/-! ## Right inverses at operator slots -/
+
+/-- On finite arguments, a successful finite inverse result evaluates back to the selected
+target when substituted into that slot. -/
+def Op.RightInverse (L : Lib) (op : Op) : Prop :=
+  ∀ (I : Nat) (args : List JF) (g : JF → Jl JF) (v : JF),
+    args.length = op.arity → 1 ≤ I → I ≤ op.arity →
+    (∀ a ∈ args, a.valid = true) →
+    approxInv L (route op I args) = some g →
+    g (args.getD (I - 1) .nan) = .ok v → v.valid = true →
+    op.eval L (args.set (I - 1) v) = .ok (args.getD (I - 1) .nan)
+
+private theorem valid_getD {args : List JF} {i : Nat}
+    (hargs : ∀ a ∈ args, a.valid = true) (hi : i < args.length) :
+    (args.getD i .nan).valid = true := by
+  rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi]
+  exact hargs _ (List.getElem_mem hi)
+
+private theorem rightInverse_of_exactArith (L : Lib) (op : Op)
+    (hExact : ∀ (I : Nat) (args : List JF), args.length = op.arity → 1 ≤ I → I ≤ op.arity →
+      (∀ a ∈ args, a.valid = true) → ExactArith (route op I args)) :
+    op.RightInverse L := by
+  intro I args g v hlen hI hbound hargs hg hgv hv
+  obtain ⟨g', hg', hApply⟩ := exactRightInverse_holds L (route op I args) (args.getD (I - 1) .nan) v
+    (hExact I args hlen hI hbound hargs) (valid_getD hargs (by omega))
+  have : g' = g := Option.some.inj (hg'.symm.trans hg)
+  subst g'
+  rw [← routing_holds L op I args v hlen hI hbound]
+  exact hApply hgv hv
+
+theorem neg_rightInverse (L : Lib) : (Op.u .neg).RightInverse L :=
+  rightInverse_of_exactArith L _ (fun _ _ _ _ _ _ => trivial)
+
+theorem inv_rightInverse (L : Lib) : (Op.u .inv).RightInverse L :=
+  rightInverse_of_exactArith L _ (fun _ _ _ _ _ _ => trivial)
+
+private theorem binary_rightInverse (L : Lib) (op : BOp)
+    (hExact : ∀ a : JF, a.valid = true → ExactArith (.fix1 op a) ∧ ExactArith (.fix2 op a)) :
+    (Op.b op).RightInverse L := by
+  apply rightInverse_of_exactArith
+  intro I args hlen _ _ hargs
+  change args.length = 2 at hlen
+  by_cases hI : I = 1
+  · simpa only [route, hI, ite_true] using (hExact _ (valid_getD hargs (i := 1) (by omega))).2
+  · simpa only [route, hI, ite_false] using (hExact _ (valid_getD hargs (i := 0) (by omega))).1
+
+theorem plus_rightInverse (L : Lib) : (Op.b .plus).RightInverse L :=
+  binary_rightInverse L _ (fun _ ha => ⟨ha, ha⟩)
+
+theorem sub_rightInverse (L : Lib) : (Op.b .sub).RightInverse L :=
+  binary_rightInverse L _ (fun _ ha => ⟨ha, ha⟩)
+
+theorem mult_rightInverse (L : Lib) : (Op.b .mult).RightInverse L :=
+  binary_rightInverse L _ (fun _ ha => ⟨ha, ha⟩)
+
+theorem fma_rightInverse (L : Lib) : (Op.t .fma).RightInverse L :=
+  rightInverse_of_exactArith L _ (fun _ _ hlen hI hbound hargs => ⟨hlen, hargs, hI, hbound⟩)
+
+/-- A supplied callback inverts the operator slot if it inverts the corresponding
+`FitExcept` call on finite inputs. -/
+theorem user_rightInverse (L : Lib) (k : Nat) (f : List JF → Jl JF)
+    (inv : Nat → List JF → Option (JF → Jl JF))
+    (law : ∀ (I : Nat) (args : List JF) (g : JF → Jl JF) (y v : JF),
+      args.length = k + 3 → 1 ≤ I → I ≤ k + 3 →
+      (∀ a ∈ args, a.valid = true) → inv I args = some g →
+      y.valid = true → g y = .ok v → v.valid = true →
+      f (fitExceptArgs I args v) = .ok y) :
+    (Op.t (.user k f inv)).RightInverse L := by
+  intro I args g v hlen hI hbound hargs hg hgv hv
+  change inv I args = some g at hg
+  rw [← routing_holds L _ I args v hlen hI hbound]
+  exact law I args g _ v hlen hI hbound hargs hg (valid_getD hargs (by omega)) hgv hv
+
+private def quadEval : List JF → Jl JF
+  | [a, b, c, d] => .ok (JF.add (JF.add (JF.sub a b) c) d)
+  | _ => throw (.methodError "quad arity")
+
+private def quadSolve (solve : JF → JF → JF → JF → JF → JF) : List JF → JF → Jl JF
+  | [a, b, c, d], y => .ok (solve a b c d y)
+  | _, _ => throw (.methodError "quad arity")
+
+private def quadInv : Nat → Option (List JF → JF → Jl JF)
+  | 1 => some (quadSolve fun _ b c d y => JF.sub (JF.sub (JF.add y b) c) d)
+  | 2 => some (quadSolve fun a _ c d y => JF.sub (JF.add (JF.add a c) d) y)
+  | 3 => some (quadSolve fun a b _ d y => JF.sub (JF.sub y (JF.sub a b)) d)
+  | 4 => some (quadSolve fun a b c _ y => JF.sub y (JF.add (JF.sub a b) c))
+  | _ => none
+
+/-- The four-argument operator `quad(a, b, c, d) = (a - b) + c + d`. -/
+def quadOp : Op := .t (.user 1 quadEval (fun i args => (quadInv i).map (· args)))
+
+theorem quadOp_stable (L : Lib) : StableInverseAvailability L quadOp :=
+  fixedHigherInverseAvailability L 1 quadEval quadInv
+
+theorem quadOp_rightInverse (L : Lib) : quadOp.RightInverse L := by
+  unfold quadOp
+  apply user_rightInverse
+  intro I args g y v hlen hI hbound hargs hg hy hgv _
+  match args, hlen with
+  | [a, b, c, d], _ =>
+    obtain ⟨qa, rfl⟩ := fin_of_valid (hargs a (by simp))
+    obtain ⟨qb, rfl⟩ := fin_of_valid (hargs b (by simp))
+    obtain ⟨qc, rfl⟩ := fin_of_valid (hargs c (by simp))
+    obtain ⟨qd, rfl⟩ := fin_of_valid (hargs d (by simp))
+    obtain ⟨qy, rfl⟩ := fin_of_valid hy
+    have hi : I = 1 ∨ I = 2 ∨ I = 3 ∨ I = 4 := by omega
+    rcases hi with rfl | rfl | rfl | rfl <;>
+      simp only [quadInv, Option.map_some, Option.some.injEq] at hg <;>
+      subst g <;>
+      simp only [quadSolve, JF.sub, JF.add, JF.neg, Except.ok.injEq] at hgv <;>
+      subst v <;>
+      rw [fitExceptArgs_eq _ _ _ (by decide)] <;>
+      simp [quadEval, JF.sub, JF.add, JF.neg] <;> grind
+
+example (L : Lib) :
+    let args := [JF.fin 11, .fin 3, .fin 5, .fin 7]
+    let y := JF.fin 20
+    ((List.range 4).map fun i =>
+      let targetArgs := args.set i y
+      (approxInv L (route quadOp (i + 1) targetArgs)).map fun g =>
+        g (targetArgs.getD i .nan)) = args.map (fun x => some (.ok x)) ∧
+    quadOp.eval L args = .ok y := by
+  simp [List.range_succ, List.set, List.getD, quadOp, route, approxInv, quadInv, quadSolve,
+    Op.eval, TOp.eval, quadEval, JF.add, JF.sub, JF.neg] <;> decide +kernel
 
 end SymReg.Backsolve

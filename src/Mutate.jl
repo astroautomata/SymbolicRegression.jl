@@ -768,13 +768,11 @@ function mutate!(
 
     # Only plain `Expression` wrappers support backsolve (matching
     # `backsolve_rewrite_random_node`); other wrapper types must opt in
-    # explicitly. Inversion requires binary trees, a real target vector,
-    # and both `+` and `*` for the weighted-sum fit.
+    # explicitly. Inversion works for operators of any arity, but requires a
+    # real target vector, and both `+` and `*` for the weighted-sum fit.
     new_tree isa Expression || return backsolve_fail("backsolve_unsupported_expression")
     tree = get_tree(new_tree)
 
-    tree isa AbstractExpressionNode{<:Any,2} ||
-        return backsolve_fail("backsolve_unsupported_node_type")
     tree.degree == 0 && return backsolve_fail("backsolve_single_node")
     preserve_sharing(tree) && return backsolve_fail("backsolve_shared_nodes")
     dataset.y === nothing && return backsolve_fail("backsolve_missing_target")

@@ -482,7 +482,7 @@ def optCfg : Cfg Nat where
     rotate := fun t _ => (t, 0), randomize := fun t _ => (t, 0),
     optimize := fun _ _ => ((some (5, .fin 0, .fin 0), .fin 3), 0),
     backsolve := {
-      isExpression := false, binaryNode := true, leaf := fun _ => false, sharing := false,
+      isExpression := false, leaf := fun _ => false, sharing := false,
       hasTarget := true, hasOps := true, parentComplexity := 3, minValidRows := 1, nodeAttempts := 1,
       curmaxsize := 10, nodeOf := fun _ _ => (1, 0), validRows := fun _ _ => 1,
       nodeComplexity := fun _ _ => 1, setupEvaluated := fun _ _ _ => (0, 0),

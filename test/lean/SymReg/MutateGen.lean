@@ -230,12 +230,23 @@ def entries : List Entry := [
     preconditions := "User mutation type with no more specific method, with Julia's displayed type supplied by the runtime."
     status := .todo, prop := ``unknown_mutation, thm := none,
     notes := "The model now includes the interpolation. Need an independent observation of Julia method resolution and displayed concrete type." },
+  { id := "mutgen-bs-precheck-degree", juliaFile := "src/Mutate.jl"
+    juliaFns := ["mutate!"]
+    statement := "The backsolve precheck accepts every non-leaf degree for a plain Expression without sharing, with targets and the weighted-sum operators."
+    preconditions := "The model's leaf predicate matches degree == 0 on the input Tree; plain Expression, no sharing, dataset.y present and both + and * installed."
+    status := .proven, prop := ``backsolve_precheck_degree, thm := some ``backsolve_precheck_degree_holds },
+  { id := "mutgen-bs-first-inversion", juliaFile := "src/Mutate.jl"
+    juliaFns := ["mutate!"]
+    statement := "With a positive node-attempt count, too few valid rows from inversion at the first sampled node consumes the sampler draws and one dataset fraction before retrying with the same tree, no cached setup and one fewer attempt."
+    preconditions := "The backsolve precheck passes; the first sampled node's valid-row count is below the minimum."
+    status := .proven, prop := ``backsolve_first_inversion, thm := some ``backsolve_first_inversion_holds
+    notes := "The handler abstracts the node sampler and observes masked inversion through validRows, without modeling the mask or fitted targets." },
   { id := "mutgen-bs-success", juliaFile := "src/Mutate.jl"
     juliaFns := ["mutate!"]
     statement := "A BacksolveMutation result that returns immediately carries a newly made child whose tree passed check_constraints with its own complexity, whose cost and loss are eval_cost of that tree and whose cost passed the improvement gate against the parent's cached cost."
     preconditions := "Arbitrary node sampler, inversion, fit, splice, constraints and evaluator."
     status := .todo, prop := ``backsolve_success, thm := none
-    notes := "Need non-root sampling, masked fit and fresh child identity under the installed allocator." },
+    notes := "The handler proves the score and gate for its abstract child payload. Promotion needs non-root sampling, masked fit, wrapper reconstruction via with_contents, and create_child observations under the installed allocator, with the actual evaluated cost and loss stored on that child." },
   { id := "mutgen-bs-restore", juliaFile := "src/Mutate.jl"
     juliaFns := ["mutate!"]
     statement := "When set_child! back to the original node restores the tree, every BacksolveMutation result that does not return immediately reports success = false and hands back the scratch copy unchanged: all rejected candidate splices are reverted."
