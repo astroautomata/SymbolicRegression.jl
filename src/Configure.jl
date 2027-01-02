@@ -289,7 +289,6 @@ function import_module_on_workers(
 
     # Need to import any extension code, if loaded on head node
     relevant_extensions = [
-        :Bumper,
         :CUDA,
         :ClusterManagers,
         :Enzyme,

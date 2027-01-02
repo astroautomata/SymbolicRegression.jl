@@ -6,7 +6,7 @@ using SymbolicRegression.PopulationModule: best_of_sample
 using SymbolicRegression.ConstantOptimizationModule: optimize_constants
 using SymbolicRegression.CheckConstraintsModule: check_constraints
 using SymbolicRegression.EvaluateInverseModule: eval_inverse_tree_array
-using Bumper, LoopVectorization
+using LoopVectorization
 
 function create_search_benchmark()
     suite = BenchmarkGroup()

@@ -107,15 +107,17 @@ function DE.set_scalar_constants!(ex::AbstractComposableExpression, constants, r
     return DE.set_scalar_constants!(DE.get_contents(ex), constants, refs)
 end
 
-function Base.copy(ex::ComposableExpression)
-    return ComposableExpression(copy(DE.get_contents(ex)), copy(DE.get_metadata(ex)))
+function Base.copy(ex::ComposableExpression; kws...)
+    return ComposableExpression(
+        copy(DE.get_contents(ex); kws...), copy(DE.get_metadata(ex))
+    )
 end
 
 function Base.convert(::Type{E}, ex::AbstractComposableExpression) where {E<:Expression}
     return constructorof(E)(get_contents(ex), get_metadata(ex))
 end
 
-for name in (:combine_operators, :simplify_tree!)
+for name in (:combine_operators!, :simplify_tree!)
     @eval function DE.$name(
         ex::AbstractComposableExpression{T,N},
         operators::Union{AbstractOperatorEnum,Nothing}=nothing,
@@ -195,12 +197,15 @@ function (ex::AbstractComposableExpression)(
     if _is_valid(result)
         return _get_value(result)
     else
-        # TODO: Make this more general. Like checking if the eltype is numeric.
-        x = _get_value(result)
-        nan = convert(eltype(x), NaN)
-        return x .* nan
+        return _invalidate(_get_value(result))
     end
 end
+_invalidate(x::AbstractArray{<:Number}) = x .* _invalid_value(eltype(x))
+_invalidate(x::AbstractArray) = fill!(similar(x), _invalid_value(eltype(x)))
+
+_invalid_value(::Type{T}) where {T} = DE.invalid_value(T)
+# `DE.invalid_value` does not cover other reals, such as dual numbers.
+_invalid_value(::Type{T}) where {T<:Real} = convert(T, NaN)
 # Method for all-Number arguments (scalars)
 function (ex::AbstractComposableExpression)(x::Number, _xs::Vararg{Number,N}) where {N}
     xs = (x, _xs...)
@@ -246,10 +251,8 @@ function (ex::AbstractComposableExpression{T})() where {T}
     #       but not sure if this is a good idea.
     out, complete = eval_tree_array(ex, X)  # TODO: The valid is not used; not sure how to incorporate
     y = only(out)
-    return complete ? y::T : nan(y)::T
+    return complete ? y::T : _invalid_value(T)::T
 end
-nan(::T) where {T<:AbstractFloat} = convert(T, NaN)
-nan(x) = x
 
 function (ex::AbstractComposableExpression)(
     x::AbstractComposableExpression, _xs::Vararg{AbstractComposableExpression,N}

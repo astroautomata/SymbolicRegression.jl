@@ -13,7 +13,7 @@ end
     test_mixed(2, false, true, :multithreading)
 end
 
-@testitem "Search with multi-threading & weighted & crossover & use_frequency_in_tournament & bumper" begin
+@testitem "Search with multi-threading & weighted & crossover & use_frequency_in_tournament" begin
     include("test_mixed_utils.jl")
     test_mixed(3, false, false, :multithreading)
 end

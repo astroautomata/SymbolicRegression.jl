@@ -27,9 +27,7 @@ using ..InterfaceDynamicExpressionsModule:
     expected_array_type, takes_eval_context, _process_eval_options
 
 function create_eval_context(dataset::Dataset, options::AbstractOptions, num_arrays::Int)
-    if options.bumper isa Val{true} || !takes_eval_context(options.operators)
-        return nothing
-    end
+    takes_eval_context(options.operators) || return nothing
     array = similar(dataset.X, axes(dataset.X, 2))
     arrays = [similar(array) for _ in 1:num_arrays]
     return EvalContext(; turbo=options.turbo, buffer=ArrayBuffer(arrays, Ref(0)))

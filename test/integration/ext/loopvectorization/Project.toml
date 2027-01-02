@@ -1,5 +1,4 @@
 [deps]
-Bumper = "8ce10254-0962-460f-a3d8-1f77fea1446e"
 DynamicExpressions = "a40a106e-89c9-4ca8-8020-a735e8728b6b"
 ForwardDiff = "f6369f11-7733-5829-9624-2563aa707210"
 LoopVectorization = "bdcacae8-1622-11e9-2a5c-532679323890"

@@ -1099,7 +1099,7 @@ end
     end
 
     eval_context_kws = if takes_eval_context(options.operators)
-        (; eval_context=EvalContext(; options.turbo, options.bumper))
+        (; eval_context=EvalContext(; options.turbo))
     else
         NamedTuple()
     end
