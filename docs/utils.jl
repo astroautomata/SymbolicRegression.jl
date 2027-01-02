@@ -89,8 +89,12 @@ function process_literate_block(output_file, content, source_file)
     """,
     )
 
+    # The edit link in `.vitepress/config.mts` reads `source` from the frontmatter
+    source_path = relpath(source_file, joinpath(@__DIR__, ".."))
+    frontmatter = "```@raw html\n---\nsource: $source_path\n---\n```\n\n"
+
     # Write the updated content back to the file
-    write(md_file, new_content)
+    write(md_file, frontmatter * new_content)
 
     @info "Processed literate block to $md_file with EditURL set to $edit_path"
 end

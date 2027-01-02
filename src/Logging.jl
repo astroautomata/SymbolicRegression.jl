@@ -142,7 +142,11 @@ function _log_scalars(;
     out["summaries"] = Dict([
         "min_loss" => length(dominating) > 0 ? dominating[end].loss : L(Inf),
         "pareto_volume" => pareto_volume(
-            losses, complexities, options.maxsize, options.loss_scale == :linear
+            losses,
+            complexities,
+            options.maxsize,
+            dataset.baseline_loss,
+            options.loss_scale,
         ),
     ])
 
@@ -161,64 +165,37 @@ function _log_scalars(;
     return out
 end
 
+"""
+Area between the Pareto front and the baseline loss, for complexities up to `maxsize`.
+
+The height at each complexity is positive and increases as the best loss falls, so
+improving the front at any complexity increases the area.
+"""
 function pareto_volume(
-    losses::AbstractVector{L}, complexities, maxsize::Int, use_linear_scaling::Bool
+    losses::AbstractVector{L},
+    complexities,
+    maxsize::Int,
+    baseline_loss::L,
+    loss_scale::Symbol,
 ) where {L}
-    if length(losses) == 0
-        return 0.0
+    baseline = convert(promote_type(L, Float64), baseline_loss)
+    height = if loss_scale == :log
+        # Approximately log10(baseline / loss) below the baseline
+        reference = baseline > 0 ? baseline : one(baseline)
+        loss -> log1p(inv(loss / reference + eps(L))) / log(10)
+    elseif loss_scale == :linear
+        # Approximately baseline - loss below the baseline
+        loss -> exp(asinh(baseline - loss)) / 2
+    else
+        throw(ArgumentError("`loss_scale` must be `:log` or `:linear`, got `:$loss_scale`"))
     end
 
-    y = use_linear_scaling ? copy(losses) : @.(log10(losses + eps(L)))
-    x = @. log10(complexities)
-
-    # Add a point equal to the best loss and largest possible complexity, + 1
-    push!(y, minimum(y))
-    push!(x, log10(maxsize + 1))
-
-    # Add a point to connect things:
-    push!(y, maximum(y))
-    push!(x, maximum(x))
-
-    xy = cat(x, y; dims=2)
-    hull = convex_hull(xy)
-    return Float64(convex_hull_area(hull))
-end
-
-"""Uses gift wrapping algorithm to create a convex hull."""
-function convex_hull(xy)
-    @assert size(xy, 2) == 2
-    cur_point = xy[sortperm(xy[:, 1])[1], :]
-    hull = typeof(cur_point)[]
-    while true
-        push!(hull, cur_point)
-        end_point = xy[1, :]
-        for candidate_point in eachrow(xy)
-            if end_point == cur_point || isleftof(candidate_point, (cur_point, end_point))
-                end_point = candidate_point
-            end
-        end
-        cur_point = end_point
-        if end_point == hull[1]
-            break
-        end
+    volume = 0.0
+    for i in eachindex(losses, complexities)
+        next_complexity = get(complexities, i + 1, maxsize + 1)
+        volume += height(losses[i]) * (next_complexity - complexities[i])
     end
-    return hull
-end
-
-function isleftof(point, line)
-    (start_point, end_point) = line
-    return (end_point[1] - start_point[1]) * (point[2] - start_point[2]) -
-           (end_point[2] - start_point[2]) * (point[1] - start_point[1]) > 0
-end
-
-"""Computes the area within a convex hull."""
-function convex_hull_area(hull)
-    area = 0.0
-    for i in eachindex(hull)
-        j = i == lastindex(hull) ? firstindex(hull) : nextind(hull, i)
-        area += (hull[i][1] * hull[j][2] - hull[j][1] * hull[i][2])
-    end
-    return abs(area) / 2
+    return Float64(volume)
 end
 
 end

@@ -4,7 +4,7 @@ import SymReg.Templates.Constants
 
 /-!
 Template constant mutation, parameter initialisation, `allocate_container`/`copy_into!` and
-printing, `src/TemplateExpression.jl:514-541,651-701,719-784,1069-1108`.
+printing, `src/TemplateExpression.jl:515-542,651-701,719-784,1069-1108`.
 -/
 
 namespace SymReg.Templates
@@ -216,7 +216,7 @@ private def copyParameterSlots {T : Type} (source : Nat → Option (List T))
         else .err (.userError "DimensionMismatch") arrays
       | _, _ => .err .undefRefError arrays
 
--- Source: src/TemplateExpression.jl:530-541
+-- Source: src/TemplateExpression.jl:531-542
 /-
 function DE.copy_into!(dest::PreallocatedTemplateExpression, src::TemplateExpression)
     ts = get_contents(src)

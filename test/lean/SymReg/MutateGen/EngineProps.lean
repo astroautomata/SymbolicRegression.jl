@@ -488,7 +488,7 @@ def optCfg : Cfg Nat where
       nodeComplexity := fun _ _ => 1, setupEvaluated := fun _ _ _ => (0, 0),
       fit := fun _ _ _ _ _ => (none, 0), sub := fun t _ => t, splice := fun t _ _ => t,
       complexity := fun _ => 3, constraints := fun _ _ => true, evalCost := fun _ => (.fin 0, .fin 0),
-      subDataset := false, freshParentCost := .fin 0, frac := .fin 1 },
+      frac := .fin 1 },
     simplify := fun _ t _ _ => ({ out := .tree t }, 0),
     custom := fun _ => none, customTypeDisplay := toString }
 

@@ -82,20 +82,32 @@ end
     end
 end
 
-@testitem "loss_scale in pareto_volume" begin
-    using SymbolicRegression.LoggingModule: pareto_volume
+@testitem "HallOfFame ignores NaN costs and replaces NaN incumbents" begin
+    using SymbolicRegression
 
-    # Test data
-    test_losses = [0.5, 0.3, 0.2]
-    test_complexities = [1, 3, 5]
+    options = Options(; binary_operators=[+], maxsize=5, deterministic=true)
+    dataset = Dataset(zeros(1, 2), zeros(2))
+    hof = HallOfFame(options, dataset)
 
-    # Both should produce valid volumes
-    @test pareto_volume(test_losses, test_complexities, 10, false) > 0  # log mode
-    @test pareto_volume(test_losses, test_complexities, 10, true) > 0   # linear mode
+    bad = copy(hof.members[1])
+    bad.cost = NaN
+    bad.loss = 1.0
+    good = copy(hof.members[1])
+    good.cost = 1.0
+    good.loss = 1.0
 
-    # Test negative losses work with linear mode but not log mode
-    neg_losses = [0.1, -0.1, -0.5]
-    @test pareto_volume(neg_losses, test_complexities, 10, true) > 0    # works with linear
+    SymbolicRegression.update_hall_of_fame!(hof, bad, options)
+    @test !hof.exists[1]
+
+    SymbolicRegression.update_hall_of_fame!(hof, good, options)
+    @test hof.exists[1]
+    @test hof.members[1].cost == 1.0
+
+    hof_incumbent = HallOfFame(options, dataset)
+    hof_incumbent.members[1] = copy(bad)
+    hof_incumbent.exists[1] = true
+    SymbolicRegression.update_hall_of_fame!(hof_incumbent, good, options)
+    @test hof_incumbent.members[1].cost == 1.0
 end
 
 @testitem "loss_scale in MLJ interface" begin

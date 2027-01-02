@@ -271,4 +271,208 @@ def operatorAlias (op arity : Nat) : Option Nat :=
   | 2 => if 105 ≤ op ∧ op ≤ 109 then some (if op = 105 then 5 else op - 99) else none
   | _ => none
 
+
+/-- Derivative operator AST, `src/Operators.jl:100-101,157-164`. -/
+inductive DerivOp where
+  | safeLog
+  | safePow
+  | safeLogDeriv (n : Nat)
+  | safePowDeriv (a b : Nat)
+  deriving DecidableEq, Repr
+
+-- Source: src/Operators.jl:157-164
+-- DD.operator_derivative(::typeof(safe_log), ::Val{1}, ::Val{1}) = SafeLogDerivative{1}()
+-- DD.operator_derivative(::SafeLogDerivative{N}, ::Val{1}, ::Val{1}) = SafeLogDerivative{N + 1}()
+-- DD.operator_derivative(::typeof(safe_pow), ::Val{2}, ::Val{1}) = SafePowDerivative{1,0}()
+-- DD.operator_derivative(::typeof(safe_pow), ::Val{2}, ::Val{2}) = SafePowDerivative{0,1}()
+-- DD.operator_derivative(::SafePowDerivative{A,B}, ::Val{2}, ::Val{1}) = SafePowDerivative{A + 1,B}()
+-- DD.operator_derivative(::SafePowDerivative{A,B}, ::Val{2}, ::Val{2}) = SafePowDerivative{A,B + 1}()
+-- `none` means no SymbolicRegression specialization (Julia falls back to `DynamicDiff.OperatorDerivative`).
+def operatorDerivative : DerivOp → Nat → Nat → Option DerivOp
+  | .safeLog, 1, 1 => some (.safeLogDeriv 1)
+  | .safeLogDeriv n, 1, 1 => some (.safeLogDeriv (n + 1))
+  | .safePow, 2, 1 => some (.safePowDeriv 1 0)
+  | .safePow, 2, 2 => some (.safePowDeriv 0 1)
+  | .safePowDeriv a b, 2, 1 => some (.safePowDeriv (a + 1) b)
+  | .safePowDeriv a b, 2, 2 => some (.safePowDeriv a (b + 1))
+  | _, _, _ => none
+
+/-- Iterated `operatorDerivative` along a sequence of argument indices. -/
+def derivSteps (arity : Nat) : List Nat → DerivOp → Option DerivOp
+  | [], op => some op
+  | arg :: args, op =>
+    match operatorDerivative op arity arg with
+    | some next => derivSteps arity args next
+    | none => none
+
+-- Source: src/Operators.jl:103-106
+-- _signed_factorial(prototype, ::Val{K}): sign = iseven(K) ? one(prototype) : -one(prototype); prod(1:K; init=sign)
+-- Called as _signed_factorial(x, Val(N - 1)) in SafeLogDerivative{N}.
+def logDerivCoeffLoop (c : Rat) : Nat → Rat
+  | 0 => c
+  | k + 1 => logDerivCoeffLoop c k * ((k + 1 : Nat) : Rat)
+
+def logDerivCoeff (n : Nat) : Rat :=
+  let c : Rat := if n % 2 == 1 then 1 else -1
+  logDerivCoeffLoop c (n - 1)
+
+-- Source: src/Operators.jl:108-110
+-- _falling_factorial(y, ::Val{A}): prod(ntuple(k -> y - (k - 1), Val(A)))
+def fallingFactorialLoop (y acc : Rat) : Nat → Rat
+  | 0 => acc
+  | k + 1 => fallingFactorialLoop y acc k * (y - ((k + 1 : Nat) : Rat))
+
+def fallingFactorial (a : Nat) (y : Rat) : Rat :=
+  fallingFactorialLoop y y (a - 1)
+
+-- Source: src/Operators.jl:112-114
+-- `_pow_poly_step(c::NTuple{M}, yk)` with 1-based index `i`.
+def powPolyStepAux (yk : Rat) (i : Nat) : List Rat → List Rat
+  | [] => []
+  | [cLast] => [yk * cLast]
+  | cI :: cNext :: rest =>
+    (yk * cI + (i : Rat) * cNext) :: powPolyStepAux yk (i + 1) (cNext :: rest)
+
+def powPolyStep (yk : Rat) (c : List Rat) : List Rat :=
+  powPolyStepAux yk 1 c
+
+/-- Initial vector in `_pow_poly_coeffs`, `src/Operators.jl:117`. -/
+def powPolyInit (b : Nat) : List Rat :=
+  List.replicate b 0 ++ [1]
+
+/-- `_pow_poly_coeffs(y, ::Val{A}, ::Val{B})`, `src/Operators.jl:116-122`. -/
+def powPolyCoeffs (a b : Nat) (y : Rat) : List Rat :=
+  match a with
+  | 0 => powPolyInit b
+  | a' + 1 => powPolyStep (y - (a' : Rat)) (powPolyCoeffs a' b y)
+
+/-- Horner evaluation mirroring `Base.evalpoly(L, coeffs)` on ascending-degree coefficients,
+`src/Operators.jl:141,153`. -/
+def evalPoly : List Rat → Rat → Rat
+  | [], _ => 0
+  | [c], _ => c
+  | c :: cs, L => evalPoly cs L * L + c
+
+/-- Polynomial factor `evalpoly(L, _pow_poly_coeffs(y, Val(A), Val(B)))`,
+`src/Operators.jl:140-141,152-153`, over exact rationals. -/
+def powPoly (a b : Nat) (y L : Rat) : Rat :=
+  evalPoly (powPolyCoeffs a b y) L
+
+/-- Formal derivative with respect to `L` of an ascending-degree coefficient list. -/
+def polyDerivLAux (i : Nat) : List Rat → List Rat
+  | [] => []
+  | c :: rest => ((i : Rat) * c) :: polyDerivLAux (i + 1) rest
+
+def polyDerivL : List Rat → List Rat
+  | [] => []
+  | _ :: rest => polyDerivLAux 1 rest
+
+/-- Coefficientwise sum of two ascending-degree polynomials. -/
+def addPoly : List Rat → List Rat → List Rat
+  | [], ds => ds
+  | cs, [] => cs
+  | c :: cs, d :: ds => (c + d) :: addPoly cs ds
+
+/-- Formal derivative with respect to `y` of one `powPolyStep` iteration. -/
+def powPolyStepDerivYAux (yk : Rat) (i : Nat) : List Rat → List Rat → List Rat
+  | [], _ => []
+  | [cLast], [dLast] => [cLast + yk * dLast]
+  | cI :: cNext :: crest, dI :: dNext :: drest =>
+    (cI + yk * dI + (i : Rat) * dNext) ::
+      powPolyStepDerivYAux yk (i + 1) (cNext :: crest) (dNext :: drest)
+  | _, _ => []
+
+/-- Formal `y`-derivative of `powPolyCoeffs a b y`, holding `L` fixed. -/
+def powPolyDerivYCoeffs (a b : Nat) (y : Rat) : List Rat :=
+  match a with
+  | 0 => List.replicate (b + 1) 0
+  | a' + 1 =>
+    powPolyStepDerivYAux (y - (a' : Rat)) 1
+      (powPolyCoeffs a' b y) (powPolyDerivYCoeffs a' b y)
+
+/-- `isnan` on `JF`. -/
+def isNaN : JF → Bool
+  | .nan => true
+  | _ => false
+
+/-- `_falling_factorial(y, ::Val{A})`, `src/Operators.jl:108-110`, on exact-finite `JF` scalars. -/
+def fallingFactorialJFLoop (y acc : JF) : Nat → JF
+  | 0 => acc
+  | k + 1 => fallingFactorialJFLoop y acc k * (y - .fin ((k + 1 : Nat) : Rat))
+
+def fallingFactorialJF (a : Nat) (y : JF) : JF :=
+  fallingFactorialJFLoop y y (a - 1)
+
+-- Source: src/Operators.jl:140-141,148-155
+-- if B == 0; return _falling_factorial(y, Val(A)) * x^(y - A); end
+-- coeffs = _pow_poly_coeffs(y, Val(A), Val(B)); return x^(y - A) * evalpoly(log(x), coeffs)
+def powDerivUncheckedJF (powCb : JF → JF → Jl JF) (logCb : JF → Jl JF)
+    (polyEval : Nat → Nat → JF → JF → Jl JF) (a b : Nat) (x y : JF) : Jl JF := do
+  if b == 0 then
+    let pv ← powCb x (y - .fin (a : Rat))
+    pure (fallingFactorialJF a y * pv)
+  else
+    let base ← powCb x (y - .fin (a : Rat))
+    let lx ← logCb x
+    let poly ← polyEval a b y lx
+    pure (base * poly)
+
+-- Source: src/Operators.jl:124-130
+-- function (::SafeLogDerivative{N})(x::T)::T where {N,T<:FloatOrDual}
+--     !(x > zero(x)) && return T(NaN)
+--     return _signed_factorial(x, Val(N - 1)) / x^N
+-- end
+-- function (::SafeLogDerivative{N})(x) where {N}
+--     return _signed_factorial(x, Val(N - 1)) / x^N
+-- end
+def safeLogDerivFloat (inner : Nat → JF → Jl JF) (kind : OperandKind)
+    (n : Nat) (x : JF) : Jl JF :=
+  if hasUnaryGuard kind then
+    if greater x (.fin 0) then inner n x else .ok .nan
+  else
+    inner n x
+
+-- Source: src/Operators.jl:132-147 (guarded `SafePowArg` specialization)
+-- (isnan(x) || isnan(y)) && return T(NaN)
+-- if B == 0
+--     p = _falling_factorial(y, Val(A))
+--     iszero(p) && return T(0)
+--     return convert(T, p * safe_pow(x, y - A))
+-- elseif x > zero(x)
+--     coeffs = _pow_poly_coeffs(y, Val(A), Val(B))
+--     return convert(T, x^(y - A) * evalpoly(log(x), coeffs))
+-- elseif iszero(x) && y > A
+--     return T(0)
+-- else
+--     return T(NaN)
+-- end
+def safePowDerivFloat (safePowCb : JF → JF → Jl JF)
+    (powCb : JF → JF → Jl JF) (logCb : JF → Jl JF)
+    (polyEval : Nat → Nat → JF → JF → Jl JF)
+    (a b : Nat) (x y : JF) : Jl JF := do
+  if isNaN x || isNaN y then return .nan
+  if b == 0 then
+    let p := fallingFactorialJF a y
+    if SymReg.MutateGen.isZero p then return .fin 0
+    let pw ← safePowCb x (y - .fin (a : Rat))
+    return p * pw
+  else if greater x (.fin 0) then
+    powDerivUncheckedJF powCb logCb polyEval a b x y
+  else if SymReg.MutateGen.isZero x && greater y (.fin (a : Rat)) then
+    return .fin 0
+  else
+    return .nan
+
+/-- Repeated string concatenation mirroring Julia `Base.repeat(s, n)`. -/
+def repeatStr (s : String) : Nat → String
+  | 0 => ""
+  | n + 1 => s ++ repeatStr s n
+
+/-- `DE.get_op_name` for `safe_log`, `safe_pow`, and their derivatives,
+`src/Operators.jl:197-198,207-208`. -/
+def derivPrintedName : DerivOp → String
+  | .safeLog => "log"
+  | .safePow => "^"
+  | .safeLogDeriv n => repeatStr "∂" n ++ "log"
+  | .safePowDeriv a b => repeatStr "∂₁" a ++ repeatStr "∂₂" b ++ "[^]"
 end SymReg.Operators

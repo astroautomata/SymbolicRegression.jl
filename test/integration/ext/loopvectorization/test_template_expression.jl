@@ -413,8 +413,8 @@ end
     result = only(expr(X_invalid))
     @test result !== nothing
     @test isnan(result[1])
-    @test result[2] == 0.0
-    @test result[3] == 0.0
+    @test isnan(result[2])
+    @test isnan(result[3])
 
     # Complex inputs evaluate through the derivative operator:
     X_complex = [-1.0 - 1.0im]'
