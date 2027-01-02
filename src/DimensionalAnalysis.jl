@@ -64,11 +64,11 @@ Base.isfinite(w::WildcardQuantity) = isfinite(w.val)
 same_dimensions(x::WildcardQuantity, y::WildcardQuantity) = dimension(x) == dimension(y)
 has_no_dims(x::AbstractQuantity) = iszero(dimension(x))
 
+#! format: off
 Base.:-(l::W) where {W<:WildcardQuantity} = l.violates ? l : W(-l.val, l.wildcard, false)
-function Base.:*(b::Bool, w::W) where {W<:WildcardQuantity}
-    return w.violates ? w : W(b * w.val, w.wildcard, false)
-end
+Base.:*(b::Bool, w::W) where {W<:WildcardQuantity} = w.violates ? w : W(b * w.val, w.wildcard, false)
 Base.:*(w::W, b::Bool) where {W<:WildcardQuantity} = b * w
+#! format: on
 for op in (:(Base.:<), :(Base.:>), :(Base.:<=), :(Base.:>=))
     @eval function $(op)(l::W, r::W) where {W<:WildcardQuantity}
         (l.violates || r.violates) && throw(DimensionError(l.val, r.val))
