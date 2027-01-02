@@ -24,7 +24,12 @@
         (fma, ([4, missing, 2, missing], [6, 2, missing, missing], [11, 14, 15, 13])),
         (
             quad,
-            ([8, 0, 3, missing], [-3, 4, 1, missing], [11, 2, 10, 10], [13, 4, 12, missing]),
+            (
+                [8, 0, 3, missing],
+                [-3, 4, 1, missing],
+                [11, 2, 10, 10],
+                [13, 4, 12, missing],
+            ),
         ),
     )
     for (op, expected_by_slot) in cases
