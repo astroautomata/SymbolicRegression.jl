@@ -8,12 +8,13 @@ Model of `src/EvaluateInverse.jl`: masked inversion of a tree evaluation down to
 Trees are DE's pure `Tree JF` (plain `Node`, `preserve_sharing = false`). The inverted node is
 identified by its path of one-based child indices from the root (`none` when the node is not
 in the tree); for an alias-free tree this is exactly the object identity tested by `===` at
-`src/EvaluateInverse.jl:168,253`. Node degrees are at most 2 (`Node{T,2}`, the default node
-type and the only one `BacksolveMutation` accepts, `src/Mutate.jl:777`); a node of higher
+`src/EvaluateInverse.jl:182,265`. Node degrees are at most 2 (`Node{T,2}`, the default node
+type and the only one `BacksolveMutation` accepts, `src/Mutate.jl:776`); a node of higher
 degree is outside the model. The data matrix is the list of samples (`X[:, r]`), each a list
-of feature values. Sibling subtrees use DE's constant-tree shortcut before rowwise
-evaluation with `early_exit=false` (`src/EvaluateInverse.jl:27-60`); the evaluation buffer reset
-(`_reset_eval_buffer!`) has no observable effect here.
+of feature values. Sibling evaluation models DE's intermediate checks rowwise, with pure
+operators and the constant-tree shortcut. The order of errors across rows and buffer reuse
+are abstracted away. Fused kernels that hide nonfinite feature inputs are outside this
+model (DE `src/Evaluate.jl:138-140`).
 -/
 
 namespace SymReg.Backsolve
@@ -28,7 +29,7 @@ abbrev Ops := List (List Op)
 /-- Number of degree-`d` operators. -/
 def nopsOf (ops : Ops) (d : Nat) : Nat := (ops[d - 1]?.getD []).length
 
-/-- Operator selection of `inner_dispatch_degn_masked` (`src/EvaluateInverse.jl:186-223`):
+/-- Operator selection of `inner_dispatch_degn_masked` (`src/EvaluateInverse.jl:200-237`):
 with no operator of this degree it throws `ArgumentError`; otherwise `@nif` tests
 `i == op_idx` for `i < nops` and falls through to operator `nops`. -/
 def opDispatch (ops : Ops) (d o : Nat) : Jl Op :=
@@ -47,65 +48,129 @@ def featAt (row : Row) (i : Nat) : Jl JF :=
     | some v => pure v
     | none => throw .boundsError
 
+/-- Plain forward evaluation, DE early exit, or the unfused `InvalidPropagating` retry. -/
+inductive EvalPass where
+  | plain | early | retry
+  deriving DecidableEq
+
 mutual
-/-- Evaluation of a tree on one sample, children first (DE `eval_tree_array`). -/
-def evalRow (L : Lib) (ops : Ops) (row : Row) : Tree JF → Jl JF
+/-- Early exit discards an incomplete result. The retry uses `invalid_value(T)` (NaN)
+instead of calling an operator on invalid inputs (`src/EvaluateInverse.jl:55-61`). -/
+def evalRow (L : Lib) (ops : Ops) (row : Row) (t : Tree JF) (pass : EvalPass := .plain) : Jl JF :=
+  match t with
   | .const v => pure v
   | .feature i => featAt row i
   | .branch o cs => do
-    let vs ← evalRows L ops row cs
-    match (ops[cs.length - 1]?.getD [])[o - 1]? with
-    | some op => op.eval L vs
-    | none => throw .boundsError
+    let vs ← evalRows L ops row cs pass
+    if pass ≠ .plain ∧ vs.all JF.valid = false then pure .nan
+    else match (ops[cs.length - 1]?.getD [])[o - 1]? with
+      | some op => op.eval L vs
+      | none => throw .boundsError
 
-/-- The children's values, left to right. -/
-def evalRows (L : Lib) (ops : Ops) (row : Row) : List (Tree JF) → Jl (List JF)
+/-- Only the first pass can stop before visiting all children. -/
+def evalRows (L : Lib) (ops : Ops) (row : Row) (cs : List (Tree JF))
+    (pass : EvalPass := .plain) : Jl (List JF) :=
+  match cs with
   | [] => pure []
   | c :: cs => do
-    let v ← evalRow L ops row c
-    let vs ← evalRows L ops row cs
-    pure (v :: vs)
+    let v ← evalRow L ops row c pass
+    if pass = .early ∧ v.valid = false then pure [v]
+    else
+      let vs ← evalRows L ops row cs pass
+      pure (v :: vs)
 end
 
--- Source: src/EvaluateInverse.jl:259–267; DE src/Evaluate.jl:315–328
--- elseif is_constant(tree)
---     const_result = dispatch_constant_tree(tree, operators, eval_context.early_exit)
---     return ResultOk(get_filled_array(eval_context.buffer, const_result.x, cX, axes(cX, 2)), true)
-def evalArr (L : Lib) (ops : Ops) (X : List Row) (t : Tree JF) : Jl (List JF) :=
+/-- DE's constant-tree shortcut (`src/Evaluate.jl:319-328`). -/
+def evalArr (L : Lib) (ops : Ops) (X : List Row) (t : Tree JF)
+    (pass : EvalPass := .plain) : Jl (List JF) :=
   if DynExpr.Eval.isConstant t then do
-    let v ← evalRow L ops [] t
+    let v ← evalRow L ops [] t pass
     pure (List.replicate X.length v)
-  else X.mapM (fun row => evalRow L ops row t)
+  else X.mapM (fun row => evalRow L ops row t pass)
+
+/-- `_eval_sibling` (`src/EvaluateInverse.jl:28-74`): retry the whole sibling on
+incomplete evaluation. A thrown exception is distinct from an incomplete result. -/
+def evalSibling (L : Lib) (ops : Ops) (X : List Row) (t : Tree JF) : Jl (List JF) := do
+  let result ← evalArr L ops X t .early
+  if result.all JF.valid then pure result else evalArr L ops X t .retry
 
 mutual
-private theorem constantEvalRow (L : Lib) (ops : Ops) (row : Row) :
+/-- A finite sibling result requires finite children at every node. Hence the retry
+agrees with a complete early pass and a valid row can be re-evaluated normally. -/
+private theorem evalRow_finite (L : Lib) (ops : Ops) (row : Row) (p q : EvalPass)
+    (hp : p ≠ .plain) : ∀ (t : Tree JF) (v : JF), evalRow L ops row t p = .ok v →
+      v.valid = true → evalRow L ops row t q = .ok v
+  | .const _, _, h, _ => h
+  | .feature _, _, h, _ => h
+  | .branch o cs, v, h, hv => by
+    simp only [evalRow] at h ⊢
+    cases hc : evalRows L ops row cs p with
+    | error e => rw [hc] at h; cases h
+    | ok vs =>
+      cases hs : vs.all JF.valid with
+      | false =>
+        simp [hc, bind, Except.bind, hp, hs, pure, Except.pure] at h
+        subst v; cases hv
+      | true =>
+        have hc' := evalRows_finite L ops row p q hp cs vs hc hs
+        simpa only [hc, hc', bind, Except.bind, hs, Bool.true_eq_false, and_false, ↓reduceIte]
+          using h
+private theorem evalRows_finite (L : Lib) (ops : Ops) (row : Row) (p q : EvalPass)
+    (hp : p ≠ .plain) : ∀ (cs : List (Tree JF)) (vs : List JF), evalRows L ops row cs p = .ok vs →
+      vs.all JF.valid = true → evalRows L ops row cs q = .ok vs
+  | [], _, h, _ => h
+  | c :: cs, vs, h, hv => by
+    simp only [evalRows] at h ⊢
+    cases hc : evalRow L ops row c p with
+    | error e => rw [hc] at h; cases h
+    | ok v =>
+      rw [hc] at h
+      simp only [bind, Except.bind] at h
+      split at h
+      · rename_i he
+        cases h
+        simp [he.2] at hv
+      · cases ht : evalRows L ops row cs p with
+        | error e => rw [ht] at h; cases h
+        | ok tail =>
+          rw [ht] at h
+          cases h
+          simp only [List.all_cons, Bool.and_eq_true] at hv
+          rw [evalRow_finite L ops row p q hp c v hc hv.1,
+            evalRows_finite L ops row p q hp cs tail ht hv.2]
+          simp [bind, Except.bind, hv.1, pure, Except.pure]
+end
+
+mutual
+private theorem constantEvalRow (L : Lib) (ops : Ops) (row : Row) (p : EvalPass) :
     ∀ t : Tree JF, DynExpr.Eval.isConstant t = true →
-      evalRow L ops row t = evalRow L ops [] t
+      evalRow L ops row t p = evalRow L ops [] t p
   | .const _, _ => rfl
   | .feature _, h => by simp [DynExpr.Eval.isConstant] at h
   | .branch _ cs, h => by
     simp only [DynExpr.Eval.isConstant] at h
-    simp only [evalRow, constantEvalRows L ops row cs h]
-private theorem constantEvalRows (L : Lib) (ops : Ops) (row : Row) :
+    simp only [evalRow, constantEvalRows L ops row p cs h]
+private theorem constantEvalRows (L : Lib) (ops : Ops) (row : Row) (p : EvalPass) :
     ∀ cs : List (Tree JF), DynExpr.Eval.isConstantL cs = true →
-      evalRows L ops row cs = evalRows L ops [] cs
+      evalRows L ops row cs p = evalRows L ops [] cs p
   | [], _ => rfl
   | c :: cs, h => by
     simp only [DynExpr.Eval.isConstantL, Bool.and_eq_true] at h
-    simp only [evalRows, constantEvalRow L ops row c h.1, constantEvalRows L ops row cs h.2]
+    simp only [evalRows, constantEvalRow L ops row p c h.1, constantEvalRows L ops row p cs h.2]
 end
 
 private theorem evalArr_ok {L : Lib} {ops : Ops} {X : List Row} {t : Tree JF} {out : List JF}
-    (h : evalArr L ops X t = .ok out) : X.mapM (fun r => evalRow L ops r t) = .ok out := by
+    {p : EvalPass} (h : evalArr L ops X t p = .ok out) :
+    X.mapM (fun r => evalRow L ops r t p) = .ok out := by
   unfold evalArr at h
   by_cases hc : DynExpr.Eval.isConstant t = true
   · rw [if_pos hc] at h
-    cases hv : evalRow L ops [] t with
+    cases hv : evalRow L ops [] t p with
     | error e => simp [hv, bind, Except.bind] at h
     | ok v =>
       simp [hv, bind, Except.bind, pure, Except.pure] at h
       subst out
-      have hv' (r : Row) : evalRow L ops r t = .ok v := (constantEvalRow L ops r t hc).trans hv
+      have hv' (r : Row) : evalRow L ops r t p = .ok v := (constantEvalRow L ops r p t hc).trans hv
       induction X with
       | nil => rfl
       | cons r rs ih =>
@@ -113,12 +178,44 @@ private theorem evalArr_ok {L : Lib} {ops : Ops} {X : List Row} {t : Tree JF} {o
         rfl
   · simpa [hc] using h
 
-/-- `valid .&= isfinite.(x)` (`src/EvaluateInverse.jl:239,263,280`). -/
+private theorem evalSibling_ok {L : Lib} {ops : Ops} {X : List Row} {t : Tree JF} {out : List JF}
+    (h : evalSibling L ops X t = .ok out) :
+    X.mapM (fun r => evalRow L ops r t .retry) = .ok out := by
+  unfold evalSibling at h
+  cases he : evalArr L ops X t .early with
+  | error e => rw [he] at h; cases h
+  | ok ys =>
+    rw [he] at h
+    simp only [bind, Except.bind] at h
+    split at h
+    · rename_i hall
+      cases h
+      have hm := evalArr_ok he
+      clear he
+      induction X generalizing out with
+      | nil => exact hm
+      | cons r rs ih =>
+        rw [List.mapM_cons] at hm ⊢
+        cases hr : evalRow L ops r t .early with
+        | error e => rw [hr] at hm; cases hm
+        | ok v =>
+          rw [hr] at hm
+          cases ht : rs.mapM (fun s => evalRow L ops s t .early) with
+          | error e => rw [ht] at hm; cases hm
+          | ok vs =>
+            rw [ht] at hm
+            cases hm
+            simp only [List.all_cons, Bool.and_eq_true] at hall
+            rw [evalRow_finite L ops r .early .retry (by decide) t v hr hall.1, ih hall.2 ht]
+            rfl
+    · exact evalArr_ok h
+
+/-- `valid .&= isfinite.(x)` (`src/EvaluateInverse.jl:253,278,289`). -/
 def andMask : List Bool → List JF → List Bool
   | b :: bs, v :: vs => (b && v.valid) :: andMask bs vs
   | _, _ => []
 
-/-- `any(Base.Fix1(===, node_to_invert_at), get_child(tree, i))` (`src/EvaluateInverse.jl:253`). -/
+/-- `any(Base.Fix1(===, node_to_invert_at), get_child(tree, i))` (`src/EvaluateInverse.jl:265`). -/
 def inChild : Option (List Nat) → Nat → Bool
   | some (j :: _), i => j == i
   | _, _ => false
@@ -129,11 +226,11 @@ def subLoc : Option (List Nat) → Nat → Option (List Nat)
   | _, _ => none
 
 /-- Argument tuple of `degn_invert!` at one row: `y[row]` at position `I`, sibling values
-elsewhere (`src/EvaluateInverse.jl:303`). -/
+elsewhere (`src/EvaluateInverse.jl:314`). -/
 def invArgs (d I : Nat) (sibs : List (List JF)) (r : Nat) (yr : JF) : List JF :=
   (List.range d).map (fun k => if k + 1 == I then yr else (sibs.getD k []).getD r .nan)
 
-/-- The row loop of `degn_invert!` (`src/EvaluateInverse.jl:297-310`): row by row,
+/-- The row loop of `degn_invert!` (`src/EvaluateInverse.jl:308-321`): row by row,
 `approx_inverse(op, Val(I), args)`; `nothing` returns `false` with the rows done so far
 overwritten; otherwise `y[row] = op_inv(y[row])`. -/
 def degnInvertGo (L : Lib) (op : Op) (d I : Nat) (sibs : List (List JF)) :
@@ -149,7 +246,7 @@ def degnInvert (L : Lib) (op : Op) (d I : Nat) (sibs : List (List JF)) (y : List
     Jl (Bool × List JF) :=
   degnInvertGo L op d I sibs 0 [] y
 
-/-- Degree-1 branch of `dispatch_degn_masked` (`src/EvaluateInverse.jl:236-244`); `k` is the
+/-- Degree-1 branch of `dispatch_degn_masked` (`src/EvaluateInverse.jl:250-258`); `k` is the
 recursive call on the child. -/
 def uCase (L : Lib) (op : Op) (y : List JF) (valid : List Bool)
     (k : List JF → List Bool → Jl (List JF × List Bool)) : Jl (List JF × List Bool) :=
@@ -158,12 +255,12 @@ def uCase (L : Lib) (op : Op) (y : List JF) (valid : List Bool)
   else if !((andMask valid p.2).any id) then pure (p.2, andMask valid p.2)
   else k p.2 (andMask valid p.2)
 
-/-- Degree-2 branch of `dispatch_degn_masked` (`src/EvaluateInverse.jl:245-291`): evaluate the
+/-- Degree-2 branch of `dispatch_degn_masked` (`src/EvaluateInverse.jl:259-302`): evaluate the
 sibling `cSib`, mask, invert at position `c`, mask again, recurse with `k`. -/
 def bCase (L : Lib) (ops : Ops) (X : List Row) (op : Op) (c : Nat) (cSib : Tree JF)
     (y : List JF) (valid : List Bool) (k : List JF → List Bool → Jl (List JF × List Bool)) :
     Jl (List JF × List Bool) :=
-  evalArr L ops X cSib >>= fun sib =>
+  evalSibling L ops X cSib >>= fun sib =>
   if !((andMask valid sib).any id) then pure (y, andMask valid sib)
   else
     degnInvert L op 2 c (if c = 1 then [y, sib] else [sib, y]) y >>= fun p =>
@@ -172,8 +269,8 @@ def bCase (L : Lib) (ops : Ops) (X : List Row) (op : Op) (c : Nat) (cSib : Tree 
       pure (p.2, andMask (andMask valid sib) p.2)
     else k p.2 (andMask (andMask valid sib) p.2)
 
-/-- `_eval_inverse_tree_array_masked` (`src/EvaluateInverse.jl:158-183`) with the dispatch of
-`src/EvaluateInverse.jl:186-292`: values and validity mask. -/
+/-- `_eval_inverse_tree_array_masked` (`src/EvaluateInverse.jl:172-197`) with the dispatch of
+`src/EvaluateInverse.jl:200-303`: values and validity mask. -/
 def invM (L : Lib) (ops : Ops) (X : List Row) (t : Tree JF) (loc : Option (List Nat))
     (y : List JF) (valid : List Bool) : Jl (List JF × List Bool) :=
   if loc = some [] then pure (y, valid)
@@ -193,13 +290,13 @@ def invM (L : Lib) (ops : Ops) (X : List Row) (t : Tree JF) (loc : Option (List 
     throw (.undefinedBehavior "node degree above 2 is outside the modelled Node{T,2}")
 
 /-- `eval_inverse_tree_array_masked(tree, X, operators, node, y)` for a plain `Node`
-(`src/EvaluateInverse.jl:121-141`): starts from `copy(y)` and `isfinite.(y)`. -/
+(`src/EvaluateInverse.jl:135-155`): starts from `copy(y)` and `isfinite.(y)`. -/
 def evalInverseMasked (L : Lib) (ops : Ops) (X : List Row) (t : Tree JF)
     (loc : Option (List Nat)) (y : List JF) : Jl (List JF × List Bool) :=
   invM L ops X t loc y (y.map JF.valid)
 
-/-- `eval_inverse_tree_array` (`src/EvaluateInverse.jl:80-100`) and the internal
-`_eval_inverse_tree_array` (`src/EvaluateInverse.jl:143-155`, whose `ResultOk` carries the
+/-- `eval_inverse_tree_array` (`src/EvaluateInverse.jl:94-114`) and the internal
+`_eval_inverse_tree_array` (`src/EvaluateInverse.jl:157-169`, whose `ResultOk` carries the
 same pair): the masked values with `all(valid)`. -/
 def evalInverse (L : Lib) (ops : Ops) (X : List Row) (t : Tree JF)
     (loc : Option (List Nat)) (y : List JF) : Jl (List JF × Bool) :=
@@ -216,14 +313,14 @@ def rowUn (L : Lib) (op : Op) (yv : JF) (k : JF → Jl (Option JF)) : Jl (Option
 /-- One row of a binary inversion step with sibling `cSib`, inverting at position `c`. -/
 def rowBin (L : Lib) (ops : Ops) (op : Op) (c : Nat) (cSib : Tree JF) (row : Row) (yv : JF)
     (k : JF → Jl (Option JF)) : Jl (Option JF) :=
-  evalRow L ops row cSib >>= fun s =>
+  evalRow L ops row cSib .retry >>= fun s =>
   if !s.valid then pure none
   else match approxInv L (route op c (if c = 1 then [yv, s] else [s, yv])) with
     | none => pure none
     | some g => g yv >>= fun v => if v.valid then k v else pure none
 
-/-- The per-row inversion: `some v` when every inverse step and every sibling value on the
-path is finite, with `v` the inverted value at the node. -/
+/-- The per-row inversion: `some v` when every inverse step and every intermediate
+in each sibling subtree is finite, with `v` the inverted value at the node. -/
 def rowInv (L : Lib) (ops : Ops) (t : Tree JF) (loc : Option (List Nat)) (row : Row) (yv : JF) :
     Jl (Option JF) :=
   if loc = some [] then pure (some yv)
@@ -536,7 +633,7 @@ theorem bCase_spec (L : Lib) (ops : Ops) (op : Op) (c : Nat) (hc : c = 1 ∨ c =
     (h : bCase L ops X op c cSib y valid k = .ok (vals, mask)) :
     Spec X R y valid vals mask := by
   unfold bCase at h
-  cases he : evalArr L ops X cSib with
+  cases he : evalSibling L ops X cSib with
   | error e => rw [he] at h; cases h
   | ok sib =>
     rw [he] at h
@@ -546,7 +643,8 @@ theorem bCase_spec (L : Lib) (ops : Ops) (op : Op) (c : Nat) (hc : c = 1 ∨ c =
         else if (!((andMask (andMask valid sib) p.2).any id)) = true then
           pure (p.2, andMask (andMask valid sib) p.2)
         else k p.2 (andMask (andMask valid sib) p.2)) = Except.ok (vals, mask) at h
-    obtain ⟨hsl, hsr⟩ := mapM_ok (fun row => evalRow L ops row cSib) [] .nan X sib (evalArr_ok he)
+    obtain ⟨hsl, hsr⟩ := mapM_ok (fun row => evalRow L ops row cSib .retry) [] .nan X sib
+      (evalSibling_ok he)
     have hm1 : ∀ r, (andMask valid sib).getD r false =
         (valid.getD r false && (sib.getD r .nan).valid) :=
       fun r => andMask_getD valid sib r (by omega)
@@ -739,11 +837,11 @@ theorem invM_spec (L : Lib) (ops : Ops) (X : List Row) :
 /-! ## Properties -/
 
 /-- `eval_inverse_tree_array_masked` agrees with the per-row inversion: row `r` is marked
-valid exactly when `y[r]`, every inverse step from the root to the node, and every sibling
-value on that path are finite at row `r` (with the path's operators all invertible), and the
+valid exactly when `y[r]`, every inverse step from the root to the node, and all values
+in each sibling subtree are finite at row `r` (with the path's operators all invertible), and the
 returned value at a valid row is the inverted value. `eval_inverse_tree_array` and
 `_eval_inverse_tree_array` return the same values with `all(valid)`
-(`src/EvaluateInverse.jl:80-183`). -/
+(`src/EvaluateInverse.jl:94-197`). -/
 def maskedRowSpec : Prop :=
   ∀ (L : Lib) (ops : Ops) (X : List Row) (t : Tree JF) (loc : Option (List Nat))
     (y vals : List JF) (mask : List Bool),
@@ -813,7 +911,7 @@ theorem rowBin_none (L : Lib) (ops : Ops) (op : Op) (c : Nat) (cSib : Tree JF) (
     ∀ w, rowBin L ops op c cSib row yv k ≠ .ok (some w) := by
   intro w h
   unfold rowBin at h
-  cases hs : evalRow L ops row cSib with
+  cases hs : evalRow L ops row cSib .retry with
   | error e => rw [hs] at h; cases h
   | ok s =>
     rw [hs] at h
@@ -844,7 +942,7 @@ theorem rowBin_noinv (L : Lib) (ops : Ops) (op : Op) (c : Nat) (cSib : Tree JF) 
     ∀ w, rowBin L ops op c cSib row yv k ≠ .ok (some w) := by
   intro w h
   unfold rowBin at h
-  cases hs : evalRow L ops row cSib with
+  cases hs : evalRow L ops row cSib .retry with
   | error e => rw [hs] at h; cases h
   | ok s =>
     rw [hs] at h
@@ -938,7 +1036,7 @@ theorem rowInv_noinv (L : Lib) (ops : Ops) (row : Row) :
 /-- A structural failure yields an all-false mask: when the node is not in the tree, or an
 operator on the path to it has no `approx_inverse` at that position (e.g. `abs`, `relu`,
 `mod`, a user operator without an InverseFunctions.jl inverse), every row is invalid
-(`src/EvaluateInverse.jl:113-114`). -/
+(`src/EvaluateInverse.jl:127-128`). -/
 def structuralFailure : Prop :=
   ∀ (L : Lib) (ops : Ops) (X : List Row) (t : Tree JF) (loc : Option (List Nat))
     (y vals : List JF) (mask : List Bool),
@@ -1004,7 +1102,7 @@ theorem evalRow_branch (L : Lib) (ops : Ops) (row : Row) (o : Nat) (cs : List (T
     (vs : List JF) (op : Op) (hvs : evalRows L ops row cs = .ok vs)
     (hlk : (ops[cs.length - 1]?.getD [])[o - 1]? = some op) :
     evalRow L ops row (.branch o cs) = op.eval L vs := by
-  simp only [evalRow, hvs, hlk, bind, Except.bind]
+  simp [evalRow, hvs, hlk, bind, Except.bind]
 
 theorem rowInv_reproduces (L : Lib) (ops : Ops) (row : Row) (hR : RightInvOps L ops) (nf : Nat) :
     ∀ (t : Tree JF) (p : List Nat) (yv v : JF), t.WF 2 (nopsOf ops) nf → yv.valid = true →
@@ -1062,7 +1160,7 @@ theorem rowInv_reproduces (L : Lib) (ops : Ops) (row : Row) (hR : RightInvOps L 
                 have hri := hR 1 o op 1 [yv] g w hop rfl (by decide) (by decide)
                   (by simpa using hyv) hg hgy hw
                 have hmap : evalRows L ops row [replacePath c1 rest (.const v)] = .ok [w] := by
-                  simp only [evalRows, hrec, bind, Except.bind, pure, Except.pure]
+                  simp [evalRows, hrec, bind, Except.bind, pure, Except.pure]
                 show evalRow L ops row (.branch o [replacePath c1 rest (.const v)]) = _
                 rw [evalRow_branch L ops row o _ [w] op hmap hlk]
                 exact hri
@@ -1082,7 +1180,7 @@ theorem rowInv_reproduces (L : Lib) (ops : Ops) (row : Row) (hR : RightInvOps L 
           change rowBin L ops op 1 c2 row yv (rowInv L ops c1 (subLoc (some (1 :: rest)) 1) row) =
             _ at h
           unfold rowBin at h
-          cases hs : evalRow L ops row c2 with
+          cases hs : evalRow L ops row c2 .retry with
           | error e => rw [hs] at h; cases h
           | ok s =>
             rw [hs] at h
@@ -1112,9 +1210,10 @@ theorem rowInv_reproduces (L : Lib) (ops : Ops) (row : Row) (hR : RightInvOps L 
                     have hrec := ih c1 (by simp) rest w v (hcs c1 (by simp)) hw h
                     have hri := hR 2 o op 1 [yv, s] g w hop rfl (by decide) (by decide)
                       (by simp [hyv, hsv']) hg hgy hw
+                    have hs' := evalRow_finite L ops row .retry .plain (by decide) c2 s hs hsv'
                     have hmap : evalRows L ops row [replacePath c1 rest (.const v), c2] =
                         .ok [w, s] := by
-                      simp only [evalRows, hrec, hs, bind, Except.bind, pure, Except.pure]
+                      simp [evalRows, hrec, hs', bind, Except.bind, pure, Except.pure]
                     show evalRow L ops row (.branch o [replacePath c1 rest (.const v), c2]) = _
                     rw [evalRow_branch L ops row o _ [w, s] op hmap hlk]
                     exact hri
@@ -1124,7 +1223,7 @@ theorem rowInv_reproduces (L : Lib) (ops : Ops) (row : Row) (hR : RightInvOps L 
             rowBin L ops op 2 c1 row yv (rowInv L ops c2 (subLoc (some (i :: rest)) 2) row)) = _ at h
           rw [if_neg (by simp [hne])] at h
           unfold rowBin at h
-          cases hs : evalRow L ops row c1 with
+          cases hs : evalRow L ops row c1 .retry with
           | error e => rw [hs] at h; cases h
           | ok s =>
             rw [hs] at h
@@ -1156,9 +1255,10 @@ theorem rowInv_reproduces (L : Lib) (ops : Ops) (row : Row) (hR : RightInvOps L 
                       have hrec := ih c2 (by simp) rest w v (hcs c2 (by simp)) hw h
                       have hri := hR 2 o op 2 [s, yv] g w hop rfl (by decide) (by decide)
                         (by simp [hyv, hsv']) hg hgy hw
+                      have hs' := evalRow_finite L ops row .retry .plain (by decide) c1 s hs hsv'
                       have hmap : evalRows L ops row [c1, replacePath c2 rest (.const v)] =
                           .ok [s, w] := by
-                        simp only [evalRows, hrec, hs, bind, Except.bind, pure, Except.pure]
+                        simp [evalRows, hrec, hs', bind, Except.bind, pure, Except.pure]
                       show evalRow L ops row (.branch o [c1, replacePath c2 rest (.const v)]) = _
                       rw [evalRow_branch L ops row o _ [s, w] op hmap hlk]
                       exact hri
@@ -1169,7 +1269,7 @@ theorem rowInv_reproduces (L : Lib) (ops : Ops) (row : Row) (hR : RightInvOps L 
 
 /-- With operators that are right inverses wherever finite, every row the mask marks valid is
 reproduced: evaluating the tree with the node replaced by that row's inverted value returns
-the target `y[r]` (`src/EvaluateInverse.jl:68-79,102-120`). -/
+the target `y[r]` (`src/EvaluateInverse.jl:82-93,116-134`). -/
 def rightInverseReproduces : Prop :=
   ∀ (L : Lib) (ops : Ops) (X : List Row) (t : Tree JF) (p : List Nat) (y vals : List JF)
     (mask : List Bool) (nf r : Nat),
@@ -1200,7 +1300,7 @@ example : RightInvOps nanLib [] ∧ (Tree.feature 1 : Tree JF).WF 2 (nopsOf []) 
   ⟨rightInvOps_empty nanLib, by simp [Tree.WF], rfl, rfl⟩
 
 /-- The intended contract with SR's own operator table: every row the mask marks valid is
-reproduced by the rewritten tree (`src/EvaluateInverse.jl:102-120`: "Rows outside the
+reproduced by the rewritten tree (`src/EvaluateInverse.jl:116-134`: "Rows outside the
 principal branch of a non-injective operator ... are marked invalid"). -/
 def maskSound : Prop :=
   ∀ (L : Lib) (ops : Ops) (X : List Row) (t : Tree JF) (p : List Nat) (y vals : List JF)
@@ -1231,9 +1331,10 @@ theorem maskSound_refuted : ¬ maskSound := by
   cases e
 
 /-- The intended contract that masking never throws: rows whose inversion leaves the domain are
-marked invalid "instead of failing" (`src/EvaluateInverse.jl:102-120`). Stated for finite
-data, a well-formed tree, and a library whose only throwing calls are Base's `sin`, `cos`,
-`tan` on an infinity (`DomainError`, confirmed on Julia 1.12). -/
+marked invalid "rather than poisoning the whole inversion" (`src/EvaluateInverse.jl:116-134`).
+`degn_invert!` still applies the inverse to every row (`src/EvaluateInverse.jl:313-318`).
+Stated for finite data, a well-formed tree, and a library whose only throwing calls are
+Base's `sin`, `cos`, `tan` on an infinity (`DomainError`, confirmed on Julia 1.12). -/
 def maskedNoThrow : Prop :=
   ∀ (L : Lib) (ops : Ops) (X : List Row) (t : Tree JF) (p : List Nat) (y : List JF) (nf : Nat),
     (∀ f x, (∃ w, L.base f x = .ok w) ∨
@@ -1248,6 +1349,16 @@ def tanLib : Lib :=
   ⟨fun f x => if f = .tan ∧ (x = .posInf ∨ x = .negInf) then
       .error (.domainError "tan(x) is only defined for finite x.") else .ok x,
     fun _ _ => .ok (.fin 1), fun _ _ => .ok (.fin 0), none⟩
+
+-- At x1 = 0 the inner reciprocal gives Inf. The sibling retry neither calls
+-- tan(Inf) nor lets inv(Inf) recover a finite value. The second row survives.
+example : evalInverseMasked tanLib [[.u .inv, .u .tan], [.b .plus]] [[.fin 0], [.fin 1]]
+    (.branch 1 [.feature 1, .branch 2 [.branch 1 [.feature 1]]]) (some [1]) [.fin 3, .fin 3] =
+    .ok ([.nan, .fin 2], [false, true]) := by with_unfolding_all rfl
+
+example : evalInverseMasked nanLib [[.u .inv], [.b .plus]] [[.fin 0], [.fin 1]]
+    (.branch 1 [.feature 1, .branch 1 [.branch 1 [.feature 1]]]) (some [1]) [.fin 3, .fin 3] =
+    .ok ([.nan, .fin 2], [false, true]) := by with_unfolding_all rfl
 
 /-- Operators `atan` (unary) and `/` (binary). -/
 def atanOps : Ops := [[.u .atan], [.b .div]]

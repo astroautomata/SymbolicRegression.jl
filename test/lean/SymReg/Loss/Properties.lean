@@ -479,7 +479,7 @@ theorem expression_assertion_holds : expression_assertion := by
 /-- Unsupported evaluation-context backends skip allocation and even dataset access. -/
 def context_bypass : Prop :=
   ∀ (d : Dataset) (o : Options) (numArrays : Int),
-    (o.bumper || !o.takesContext) = true →
+    o.takesContext = false →
     createEvalContext d o numArrays = .ok none
 
 theorem context_bypass_holds : context_bypass := by
@@ -489,7 +489,7 @@ theorem context_bypass_holds : context_bypass := by
 
 def context_storage : Prop :=
   ∀ (d : Dataset) (o : Options) (numArrays : Int),
-    (o.bumper || !o.takesContext) = false →
+    o.takesContext = true →
     (∀ e, getX d = .error e → createEvalContext d o numArrays = .error e) ∧
     ∀ c, createEvalContext d o numArrays = .ok (some c) →
       c.turbo = o.turbo ∧ ∃ slots columns, getX d = .ok columns ∧
@@ -510,7 +510,7 @@ def context_reset : Prop :=
 theorem context_reset_holds : context_reset := by
   intro c
   cases c with
-  | mk turbo bumper early buffer strict =>
+  | mk turbo _ early buffer strict =>
     cases buffer <;> exact ⟨rfl, _, rfl, rfl, by simp [resetContext, resetBuffer]⟩
 
 -- Source: DynamicExpressions.jl src/Evaluate.jl:65-66
@@ -1054,7 +1054,7 @@ theorem score_deprecated_when_warned (d : Dataset) (member : Member) (o : Option
   | ok u => cases u; rfl
 
 /-- A context-capable backend can take the allocation path on a valid dataset. -/
-example : ({ squaredOptions with bumper := true }.bumper ||
-    !{ squaredOptions with bumper := true }.takesContext) = true := rfl
+example : (createEvalContext witnessDataset squaredOptions 1).map
+    (fun c => c.map (·.buffer)) = .ok (some (.vec #[#[.fin 0, .fin 0]] 0)) := rfl
 
 end SymReg.Loss

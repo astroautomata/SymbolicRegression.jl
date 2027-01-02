@@ -11,7 +11,7 @@ using DynamicExpressions:
     count_constant_nodes,
     count_scalar_constants,
     simplify_tree!,
-    combine_operators,
+    combine_operators!,
     allocate_container,
     NodeSampler,
     set_child!,
@@ -893,7 +893,7 @@ function mutate!(
 ) where {N<:AbstractExpression,P<:AbstractPopMember}
     @assert options.should_simplify
     simplify_tree!(new_tree, options.operators)
-    new_tree = combine_operators(new_tree, options.operators)
+    new_tree = combine_operators!(new_tree, options.operators)
     simplified_complexity = compute_complexity(new_tree, options)
     simplified_cost = loss_to_cost(
         parent_member.loss,

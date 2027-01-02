@@ -1,4 +1,4 @@
-using SymbolicRegression, Random, Bumper, LoopVectorization
+using SymbolicRegression, Random, LoopVectorization
 using SymbolicRegression: string_tree, node_type
 
 include(joinpath(@__DIR__, "..", "..", "..", "test_params.jl"))
@@ -14,7 +14,6 @@ function test_mixed(i, batching::Bool, weighted::Bool, parallelism)
     use_frequency = false
     use_frequency_in_tournament = false
     turbo = false
-    bumper = false
     T = Float32
     Random.seed!(0)
 
@@ -29,7 +28,6 @@ function test_mixed(i, batching::Bool, weighted::Bool, parallelism)
     elseif i == 3
         crossover_probability = 0.02f0
         use_frequency_in_tournament = true
-        bumper = true
     elseif i == 4
         crossover_probability = 0.02f0
         skip_mutation_failures = true
@@ -68,7 +66,6 @@ function test_mixed(i, batching::Bool, weighted::Bool, parallelism)
             use_frequency=use_frequency,
             use_frequency_in_tournament=use_frequency_in_tournament,
             turbo=turbo,
-            bumper=bumper,
             early_stop_condition=1e-6,
         )
     end

@@ -8,6 +8,7 @@ using DynamicExpressions:
     preserve_sharing,
     EvalContext
 using DynamicExpressions.EvaluateModule: get_op, get_nops
+using DynamicExpressions.ValueInterfaceModule: is_valid, invalid_value
 
 using ..InverseFunctionsModule: approx_inverse
 
@@ -24,39 +25,52 @@ struct ResultMasked{T}
     valid::BitVector
 end
 
-@inline function _masked_eval_context(eval_context::EvalContext)
+@inline function _sibling_eval_context(eval_context::EvalContext)
     return EvalContext(;
-        turbo=eval_context.turbo,
-        bumper=eval_context.bumper,
-        early_exit=false,
-        buffer=eval_context.buffer,
-        use_fused=eval_context.use_fused,
+        eval_context.turbo, eval_context.buffer, eval_context.use_fused, early_exit=true
     )
 end
 
-@inline function _masked_eval_kws(eval_kws::NamedTuple)
+@inline function _sibling_eval_kws(eval_kws::NamedTuple)
     eval_context = get(eval_kws, :eval_context, nothing)
     if eval_context !== nothing
-        return merge(eval_kws, (; eval_context=_masked_eval_context(eval_context)))
+        return merge(eval_kws, (; eval_context=_sibling_eval_context(eval_context)))
     end
 
     eval_options = get(eval_kws, :eval_options, nothing)
     if eval_options !== nothing
-        masked_eval_context = _masked_eval_context(eval_options)
+        sibling_eval_context = _sibling_eval_context(eval_options)
         if haskey(eval_kws, :turbo) || haskey(eval_kws, :bumper)
-            return merge(eval_kws, (; eval_context=masked_eval_context))
+            return merge(eval_kws, (; eval_context=sibling_eval_context))
         end
         remaining_kws = Base.structdiff(eval_kws, (; eval_options=nothing))
-        return merge(remaining_kws, (; eval_context=masked_eval_context))
+        return merge(remaining_kws, (; eval_context=sibling_eval_context))
     end
 
-    masked_eval_context = EvalContext(;
-        turbo=get(eval_kws, :turbo, Val(false)),
-        bumper=get(eval_kws, :bumper, Val(false)),
-        early_exit=false,
-    )
+    sibling_eval_context = EvalContext(; turbo=get(eval_kws, :turbo, Val(false)))
     remaining_kws = Base.structdiff(eval_kws, (; turbo=nothing, bumper=nothing))
-    return merge(remaining_kws, (; eval_context=masked_eval_context))
+    return merge(remaining_kws, (; eval_context=sibling_eval_context))
+end
+
+# Operators such as `cos` throw on `Inf`, so return an invalid value for invalid inputs.
+struct InvalidPropagating{F} <: Function
+    op::F
+end
+function (f::InvalidPropagating)(x::T, xs::Vararg{T,N}) where {T,N}
+    return all(is_valid, (x, xs...)) ? convert(T, f.op(x, xs...)) : invalid_value(T)
+end
+
+"""Evaluate `tree`, leaving an invalid value in each row with an invalid intermediate."""
+function _eval_sibling(tree, X, operators::OperatorEnum, eval_kws::NamedTuple)
+    result, complete = eval_tree_array(tree, X, operators; eval_kws...)
+    complete && return result
+    masked, _ = eval_tree_array(
+        tree,
+        X,
+        OperatorEnum(map(ops -> map(InvalidPropagating, ops), operators.ops));
+        eval_context=EvalContext(; early_exit=false, use_fused=false),
+    )
+    return copyto!(result, masked)
 end
 
 @inline function _reset_eval_buffer!(eval_kws::NamedTuple)
@@ -92,9 +106,9 @@ function eval_inverse_tree_array(
             ),
         )
     end
-    masked_eval_kws = _masked_eval_kws((; eval_kws...))
+    sibling_eval_kws = _sibling_eval_kws((; eval_kws...))
     result = _eval_inverse_tree_array_masked(
-        tree, X, operators, node_to_invert_at, copy(y), isfinite.(y), masked_eval_kws
+        tree, X, operators, node_to_invert_at, copy(y), isfinite.(y), sibling_eval_kws
     )
     return (result.x, all(result.valid))
 end
@@ -111,8 +125,8 @@ subtree evaluated to a finite value there). Rows outside the principal branch
 of a non-injective operator (e.g. `log` of a negative value) are marked
 invalid rather than poisoning the whole inversion.
 
-A structural failure (an operator with no inverse, a sibling subtree that
-fails to evaluate, or the node not being present) yields an all-false mask.
+A structural failure (an operator with no inverse, or the node not being
+present) yields an all-false mask.
 
 !!! warning
     This API supports an experimental mutation and will change in minor
@@ -133,9 +147,9 @@ function eval_inverse_tree_array_masked(
             ),
         )
     end
-    masked_eval_kws = _masked_eval_kws((; eval_kws...))
+    sibling_eval_kws = _sibling_eval_kws((; eval_kws...))
     result = _eval_inverse_tree_array_masked(
-        tree, X, operators, node_to_invert_at, copy(y), isfinite.(y), masked_eval_kws
+        tree, X, operators, node_to_invert_at, copy(y), isfinite.(y), sibling_eval_kws
     )
     return (result.x, result.valid)
 end
@@ -149,7 +163,7 @@ function _eval_inverse_tree_array(
     eval_kws::NamedTuple,
 ) where {T,D,N<:AbstractExpressionNode{T,D}}
     result = _eval_inverse_tree_array_masked(
-        tree, X, operators, node_to_invert_at, y, isfinite.(y), _masked_eval_kws(eval_kws)
+        tree, X, operators, node_to_invert_at, y, isfinite.(y), _sibling_eval_kws(eval_kws)
     )
     return ResultOk(result.x, all(result.valid))
 end
@@ -260,10 +274,7 @@ end
         siblings = Base.Cartesian.@ntuple $degree i -> if i == child_to_invert
             y  # placeholder; `degn_invert!` substitutes `y[row]` at position `i`
         else
-            (result_i, complete_i) = eval_tree_array(
-                get_child(tree, i), X, operators; eval_kws...
-            )
-            !complete_i && return ResultMasked(y, falses(n))
+            result_i = _eval_sibling(get_child(tree, i), X, operators, eval_kws)
             valid .&= isfinite.(result_i)
             result_i
         end

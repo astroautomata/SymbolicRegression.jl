@@ -2,7 +2,7 @@ import SymReg.Templates.Constants
 
 /-!
 Round-trip and length properties of the template, optimizer and composable constant
-interfaces (`src/TemplateExpression.jl:440-508`, `src/ComposableExpression.jl:103-108,131-136`).
+interfaces (`src/TemplateExpression.jl:438-515`, `src/ComposableExpression.jl:103-108,131-136`).
 -/
 
 namespace SymReg.Templates
@@ -11,7 +11,7 @@ open DynExpr DynExpr.NodeUtils
 section Lemmas
 variable {T : Type}
 
-/-- `TRefs` built by the getter (`src/TemplateExpression.jl:465`). -/
+/-- `TRefs` built by the getter (`src/TemplateExpression.jl:463`). -/
 def mkRefs (cr : List (List T × List Addr)) : List TRefs := cr.map fun p => ⟨p.1.length, p.2⟩
 
 theorem mkRefs_flatMap (cr : List (List T × List Addr)) :
@@ -169,23 +169,113 @@ def templateSetGet : Prop :=
     (x : TConst T V) (c0 : List T) (refs : List TRefs) (c : List T),
     FixedPacking x.codec width encode →
     templateGet fuel x = .ok (c0, refs) →
-    (refs.flatMap TRefs.ref).Nodup → x.paramRefs.Nodup → c0.length ≤ c.length →
+    (refs.flatMap TRefs.ref).Nodup → x.paramRefs.Nodup → c.length = c0.length →
     ∃ x', templateSet x c refs = .ok () x' ∧ x'.roots = x.roots ∧
       x'.paramRefs = x.paramRefs ∧ x'.hasParams = x.hasParams ∧
-      templateGet fuel x' = .ok (c.take c0.length, refs)
+      templateGet fuel x' = .ok (c, refs)
+
+private theorem mapM_result {A B C : Type} (f : A → Jl B) (g : A → Jl C) (k : B → C)
+    (step : ∀ a b, f a = .ok b → g a = .ok (k b)) (xs : List A) (ys : List B)
+    (h : xs.mapM f = .ok ys) : xs.mapM g = .ok (ys.map k) ∧ ys.length = xs.length := by
+  induction xs generalizing ys with
+  | nil => cases h; exact ⟨rfl, rfl⟩
+  | cons a xs ih =>
+    rw [List.mapM_cons] at h ⊢
+    cases ha : f a with
+    | error e => rw [ha] at h; cases h
+    | ok b =>
+      rw [ha, okBind] at h
+      cases hx : xs.mapM f with
+      | error e => rw [hx] at h; cases h
+      | ok bs =>
+        rw [hx] at h
+        cases h
+        obtain ⟨hg, hl⟩ := ih bs hx
+        rw [step a b ha, okBind, hg]
+        exact ⟨rfl, congrArg Nat.succ hl⟩
+
+private theorem packParam_length {T V : Type} (codec : ParameterCodec V T)
+    (p : List V) (out : List T) (h : packParam codec p = .ok out) :
+    out.length = (p.map codec.width).sum := by
+  have fold : ∀ (vs : List V) i buf j slots,
+      vs.foldlM (fun (idx, b) v => codec.pack b idx v) (i, buf) = .ok (j, slots) →
+      slots.length = buf.length := by
+    intro vs
+    induction vs with
+    | nil => intro i buf j slots he; cases he; rfl
+    | cons v vs ih =>
+      intro i buf j slots he
+      rw [List.foldlM_cons] at he
+      cases hp : codec.pack buf i v with
+      | error e => simp [hp] at he
+      | ok pair =>
+        obtain ⟨idx, b⟩ := pair
+        simp only [hp, okBind] at he
+        exact (ih idx b j slots he).trans (codec.pack_length _ _ _ _ _ hp)
+  unfold packParam at h
+  cases hf : p.foldlM (fun (i, buf) v => codec.pack buf i v)
+      (1, List.replicate (p.map codec.width).sum none) with
+  | error e => rw [hf] at h; cases h
+  | ok pair =>
+    obtain ⟨j, slots⟩ := pair
+    rw [hf, okBind] at h
+    have hs := fold _ _ _ _ _ hf
+    have hm := (mapM_result _ (fun _ => .ok ()) (fun _ => ()) (fun _ _ _ => rfl) _ _ h).2
+    simpa [hm] using hs
+
+private theorem getter_count {T V : Type} (fuel : Nat) (x : TConst T V)
+    (c : List T) (refs : List TRefs) (h : templateGet fuel x = .ok (c, refs)) :
+    ∃ n, parameterCount x = .ok n ∧ c.length = (refs.map TRefs.n).sum + n := by
+  unfold templateGet at h
+  cases hr : x.roots.mapM (getScalarConstants x.g false fuel) with
+  | error e => rw [hr] at h; cases h
+  | ok cr =>
+    rw [hr, okBind] at h
+    cases hp : x.hasParams with
+    | false =>
+      simp only [hp, Bool.false_eq_true, ↓reduceIte] at h
+      cases h
+      exact ⟨0, by simp [parameterCount, hp], by simp [List.length_flatten, Function.comp_def]⟩
+    | true =>
+      simp only [hp, ↓reduceIte] at h
+      cases hc : x.paramRefs.mapM (packAt x) with
+      | error e => rw [hc] at h; cases h
+      | ok chunks =>
+        rw [hc] at h
+        cases h
+        have ⟨hm, _⟩ := mapM_result (packAt x) (countAt x) List.length (by
+          intro a b hb
+          unfold packAt at hb
+          unfold countAt
+          cases ha : x.params a with
+          | none => simp [ha] at hb
+          | some p =>
+            simp only [ha] at hb
+            rw [packParam_length _ _ _ hb]) _ _ hc
+        refine ⟨(chunks.map List.length).sum, ?_, by simp [List.length_flatten, Function.comp_def]⟩
+        simp [parameterCount, hp, hm]
+
+/-- Length mismatch is detected before either the inner trees or the parameters are written. -/
+def templateSetMismatchAtomic : Prop :=
+  ∀ (T V : Type) (fuel : Nat) (x : TConst T V) (c0 : List T) (refs : List TRefs) (c : List T),
+    templateGet fuel x = .ok (c0, refs) → c.length ≠ c0.length →
+    templateSet x c refs = .err
+      (.dimensionMismatch s!"Expected {c0.length} scalar constants, got {c.length}") x
+
+theorem templateSetMismatchAtomic_holds : templateSetMismatchAtomic := by
+  intro T V fuel x c0 refs c h hne
+  obtain ⟨n, hn, hl⟩ := getter_count fuel x c0 refs h
+  simp only [templateSet, hn, ← hl, hne, ↓reduceIte]
 
 def templateSetShort : Prop :=
-  ∀ (T V : Type) (fuel width : Nat) (encode : V → List T)
-    (x : TConst T V) (c0 : List T) (refs : List TRefs) (c : List T),
-    FixedPacking x.codec width encode →
+  ∀ (T V : Type) (fuel : Nat) (x : TConst T V) (c0 : List T) (refs : List TRefs) (c : List T),
     templateGet fuel x = .ok (c0, refs) → c.length < c0.length →
-    ∃ e s, templateSet x c refs = .err e s
+    templateSet x c refs = .err
+      (.dimensionMismatch s!"Expected {c0.length} scalar constants, got {c.length}") x
 
-/-- A length-mismatched constants vector throws and leaves the expression unchanged. -/
-def templateSetMismatchAtomic : Prop :=
-  ∀ (T : Type) (fuel : Nat) (x : TConst T) (c0 : List T) (refs : List TRefs) (c : List T),
-    templateGet fuel x = .ok (c0, refs) → c.length ≠ c0.length →
-    ∃ e, templateSet x c refs = .err e x
+theorem templateSetShort_holds : templateSetShort := by
+  intro T V fuel x c0 refs c h hlt
+  exact templateSetMismatchAtomic_holds T V fuel x c0 refs c h (Nat.ne_of_lt hlt)
 
 /-- One inner constant `2.0` and a parameter vector `[5.0, 7.0]`. -/
 def xTwoParams : TConst JF :=
@@ -195,19 +285,9 @@ def xTwoParams : TConst JF :=
 theorem xTwoParams_get :
     templateGet 2 xTwoParams = .ok ([.fin 2, .fin 5, .fin 7], [⟨1, [0]⟩]) := rfl
 
-/-- Two values for three constants and parameters: the inner node and the first parameter
-are overwritten before the `BoundsError` on the second parameter. -/
-theorem xTwoParams_short : ∃ s, templateSet xTwoParams [.fin 1, .fin 2] [⟨1, [0]⟩] =
-    .err .boundsError s ∧ s.params 0 = some [.fin 2, .fin 7] := ⟨_, rfl, rfl⟩
-
-theorem templateSetMismatchAtomic_refuted : ¬ templateSetMismatchAtomic := by
-  intro h
-  obtain ⟨e, he⟩ := h JF 2 xTwoParams _ _ [.fin 1, .fin 2] xTwoParams_get (by decide)
-  obtain ⟨s, hs, hps⟩ := xTwoParams_short
-  rw [hs] at he
-  injection he with _ hsx
-  rw [hsx] at hps
-  exact absurd hps (by decide)
+example : templateSet xTwoParams [.fin 1, .fin 2] [⟨1, [0]⟩] =
+    .err (.dimensionMismatch "Expected 3 scalar constants, got 2") xTwoParams := by
+  exact templateSetShort_holds JF JF 2 xTwoParams _ _ _ xTwoParams_get (by decide)
 
 /-- `set_optimizable_parameters!` checks the length first: a mismatched vector throws a
 `DimensionMismatch` and leaves the expression unchanged. -/
@@ -244,7 +324,7 @@ def optRoundtrip : Prop :=
 def composableGet {T : Type} (g : Graph T) (fuel root : Nat) := getScalarConstants g false fuel root
 def composableSet {T : Type} (g : Graph T) (vs : List T) (rs : List Addr) := setScalarConstants g vs rs
 
-/-- Composable constants round-trip, and unlike the template setter, a mismatched length
+/-- Composable constants round-trip, and a mismatched length
 throws `DimensionMismatch` before any write. -/
 def composableRoundtrip : Prop :=
   ∀ (T : Type) (g : Graph T) (fuel root : Nat) (vs : List T) (rs : List Addr),

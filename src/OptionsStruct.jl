@@ -187,7 +187,6 @@ struct Options{
     PT<:Tuple,
     PM,
     _turbo,
-    _bumper,
     _return_state,
     AD,
     print_precision,
@@ -207,7 +206,6 @@ struct Options{
     maxsize::Int
     maxdepth::Int
     turbo::Val{_turbo}
-    bumper::Val{_bumper}
     migration::Bool
     hof_migration::Bool
     should_simplify::Bool

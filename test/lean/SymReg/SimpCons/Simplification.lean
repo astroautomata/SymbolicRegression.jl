@@ -61,7 +61,7 @@ def templateSimplify {T M : Type} [Add T] [Mul T] [Sub T] [JlValue T] [Inhabited
   let (inners, g) ← mapInners (fun e h => composableSimplify e operators fuel h) ex.inners g
   pure (⟨inners, ex.metadata⟩, g)
 
-/-- Template `combine_operators`, `src/TemplateExpression.jl:1047-1055`. -/
+/-- Template `combine_operators!`, `src/TemplateExpression.jl:1049-1058`. -/
 def templateCombine {T M : Type} [Add T] [Mul T] [Sub T]
     (ex : Template T M) (operators : Option (CEnum T)) (fuel : Nat) (g : Graph T) :
     Jl (Template T M × Graph T) := do

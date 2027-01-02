@@ -147,3 +147,61 @@ end
     @test get_metadata(parsed).parameters.p._data == supplied
     @test get_metadata(parsed).parameters.p._data !== supplied
 end
+
+@testitem "template expressions follow the DynamicExpressions interface" begin
+    using SymbolicRegression
+    using DynamicExpressions:
+        DynamicExpressions as DE, copy_node, get_child, get_contents, get_metadata
+
+    structure = TemplateStructure{(:f,),(:p,)}(
+        ((; f), (; p), (x,)) -> f(x) + p[1]; num_features=(; f=1), num_parameters=(; p=1)
+    )
+    operators = OperatorEnum(; binary_operators=(+,), unary_operators=())
+    function template(tree, p)
+        return TemplateExpression(
+            (; f=ComposableExpression(tree; operators));
+            structure,
+            operators,
+            parameters=(; p),
+        )
+    end
+    x = Node{Float64}(; feature=1)
+    constant(val) = Node{Float64}(; val)
+    add(l, r) = Node{Float64}(; op=1, l, r)
+
+    combined = combine_operators!(
+        template(add(add(x, constant(1.0)), constant(2.0)), [0.5]), operators
+    )
+    @test get_contents(combined).f == ComposableExpression(add(x, constant(3.0)); operators)
+
+    ex = template(add(x, constant(1.0)), [0.5])
+    flat, refs = DE.get_scalar_constants(ex)
+    for wrong_length in ([2.0], [2.0, 3.0, 4.0])
+        @test_throws DimensionMismatch DE.set_scalar_constants!(ex, wrong_length, refs)
+        @test first(DE.get_scalar_constants(ex)) == flat
+    end
+
+    shared = GraphNode{Float64}(; feature=1)
+    graph = template(GraphNode{Float64}(; op=1, l=shared, r=shared), [0.5])
+    tree = get_contents(get_contents(copy_node(graph; break_sharing=Val(true))).f)
+    @test get_child(tree, 1) !== get_child(tree, 2)
+end
+
+@testitem "copied template parameters do not share mutable values" begin
+    using SymbolicRegression
+    using SymbolicRegression: ParamVector
+    using DynamicExpressions: DynamicExpressions as DE
+
+    mutable struct Scale
+        value::Float64
+        const label::Base.RefValue{Int}
+    end
+    # Deep-copies `value`, and shares `label` on purpose.
+    DE.ValueInterfaceModule.copy_value(x::Scale) = Scale(x.value, x.label)
+
+    original = ParamVector([Scale(1.0, Ref(1))])
+    copied = copy(original)
+    copied[1].value = 2.0
+    @test original[1].value == 1.0
+    @test copied[1].label === original[1].label
+end

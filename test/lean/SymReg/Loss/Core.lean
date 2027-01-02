@@ -630,14 +630,13 @@ structure Options where
   dimensionalCheck : Expr → Dataset → Jl Bool := fun _ _ => .ok false
   complexity : Member → Jl Int := fun _ => .ok 1
   createExpression : JF → Dataset → Jl Expr := fun v _ => .ok (.expression (.const v) 0)
-  bumper : Bool := false
   takesContext : Bool := true
   turbo : Bool := false
 
 /-- `create_eval_context`; allocation uses DE's uninitialised-zero abstraction
 (`src/LossFunctions.jl:29-36`; DE `Eval/Scalars.lean:10-22`). -/
 def createEvalContext (d : Dataset) (o : Options) (numArrays : Int) : Jl (Option Context) := do
-  if o.bumper || !o.takesContext then return none
+  if !o.takesContext then return none
   let columns ← getX d
   let arrays := Array.replicate numArrays.toNat (Array.replicate columns.length (JF.fin 0))
   pure (some ⟨o.turbo, false, true, .vec arrays 0, true⟩)

@@ -30,11 +30,10 @@ def processContext (context legacy : Option Context) : Jl (Option Context) :=
 
 /-- Exact context construction, with the existing DE EvalContext and defaults.
 src/InterfaceDynamicExpressions.jl:93-105. -/
-def selectContext (o : EvalOptions) (turbo bumper : Option Bool) (context : Option Context) :
+def selectContext (o : EvalOptions) (turbo : Option Bool) (context : Option Context) :
     Option Context :=
   if takesEvalContext o.shared.takesContext then
-    some (context.getD ⟨turbo.getD o.shared.turbo, bumper.getD o.shared.bumper,
-      true, .none, true⟩)
+    some (context.getD ⟨turbo.getD o.shared.turbo, false, true, .none, true⟩)
   else none
 
 /-- Strip the deprecated keyword and retain every other key in insertion order.
@@ -46,10 +45,10 @@ def remainingKeywords (kws : Keywords) : Keywords :=
 keywords, and normalizes an absent output to (nothing,false). Concrete array type
 assertions are represented by the typed service. src/InterfaceDynamicExpressions.jl:80-111. -/
 def evalTree (run : E → JMat JF → OpEnum JF → Option Context → Keywords → Jl SymReg.Loss.Reply)
-    (tree : E) (X : JMat JF) (o : EvalOptions) (turbo bumper : Option Bool)
+    (tree : E) (X : JMat JF) (o : EvalOptions) (turbo _bumper : Option Bool)
     (context legacy : Option Context) (kws : Keywords) : Jl SymReg.Loss.Reply := do
   let c ← processContext context legacy
-  let reply ← run tree X o.operators (selectContext o turbo bumper c) (remainingKeywords kws)
+  let reply ← run tree X o.operators (selectContext o turbo c) (remainingKeywords kws)
   return SymReg.Loss.dispatchReply reply
 
 inductive GradientMode where
@@ -200,17 +199,9 @@ def matchingTypeAssertion : Prop := ∀ (expected : NodeBase.Elt) (values : JVec
  theorem matchingTypeAssertion_holds : matchingTypeAssertion := by
   intro expected values complete; simp [assertOutput]
 
-/-- Callable trees seed turbo/bumper, then caller keywords win, as Julia keyword
-splatting takes the rightmost occurrence. src/InterfaceDynamicExpressions.jl:384-403. -/
--- Source: src/InterfaceDynamicExpressions.jl:387-393,401-403
--- turbo=options.turbo, bumper=options.bumper, kws...
--- turbo=options.turbo, kws...
+/-- Callable trees and adjoints seed turbo, then caller keywords win, as Julia keyword
+splatting takes the rightmost occurrence. src/InterfaceDynamicExpressions.jl:381-394. -/
 def callKeywords (o : EvalOptions) (kws : Keywords) : Keywords :=
-  (Expressions.mergeMetadata
-    ⟨[("turbo", if o.shared.turbo then 1 else 0), ("bumper", if o.shared.bumper then 1 else 0)]⟩
-    ⟨kws⟩).data
-
-def gradCallKeywords (o : EvalOptions) (kws : Keywords) : Keywords :=
   (Expressions.mergeMetadata ⟨[("turbo", if o.shared.turbo then 1 else 0)]⟩ ⟨kws⟩).data
 
 /-- src/InterfaceDynamicExpressions.jl:384-403. The backend callback retains
@@ -223,23 +214,22 @@ def callGradient (run : E → X → OpEnum JF → GradientMode → Keywords → 
     (tree : E) (data : X) (o : EvalOptions) (kws : Keywords)
     (mode : Option GradientMode := none) : Jl R :=
   -- Effective default at DE's adjoint helper (EvaluationHelpers.jl:56-66).
-  run tree data o.operators (mode.getD .features) (gradCallKeywords o kws)
+  run tree data o.operators (mode.getD .features) (callKeywords o kws)
 
-private def contextPolicyContract : Prop := ∀ (o : EvalOptions) (t b : Option Bool) (c : Option Context),
-  selectContext o t b c = if o.shared.takesContext then
-    some (c.getD ⟨t.getD o.shared.turbo, b.getD o.shared.bumper, true, .none, true⟩)
+private def contextPolicyContract : Prop := ∀ (o : EvalOptions) (t : Option Bool) (c : Option Context),
+  selectContext o t c = if o.shared.takesContext then
+    some (c.getD ⟨t.getD o.shared.turbo, false, true, .none, true⟩)
   else none
 
-private theorem contextPolicyContract_holds : contextPolicyContract := by intro o t b c; rfl
+private theorem contextPolicyContract_holds : contextPolicyContract := by intro o t c; rfl
 
-private def contextPolicyLaw : Prop := ∀ (o : EvalOptions) (t b : Bool) (c : Context),
-  (o.shared.takesContext = false → selectContext o (some t) (some b) (some c) = none) ∧
-  (o.shared.takesContext = true → selectContext o (some t) (some b) (some c) = some c) ∧
+private def contextPolicyLaw : Prop := ∀ (o : EvalOptions) (t : Bool) (c : Context),
+  (o.shared.takesContext = false → selectContext o (some t) (some c) = none) ∧
+  (o.shared.takesContext = true → selectContext o (some t) (some c) = some c) ∧
   (o.shared.takesContext = true →
-    (selectContext o (some t) (some b) none).map (fun c => (c.turbo, c.bumper)) =
-      some (t, b))
+    (selectContext o (some t) none).map (·.turbo) = some t)
 private theorem contextPolicyLaw_holds : contextPolicyLaw := by
-  intro o t b c
+  intro o t c
   refine ⟨?_, ?_, ?_⟩ <;> intro h <;> simp [selectContext, takesEvalContext, h]
 
 def contextPolicy : Prop := contextPolicyContract ∧ contextPolicyLaw
@@ -257,7 +247,7 @@ private def evalForwardingContract : Prop := ∀ (E : Type)
   (run : E → JMat JF → OpEnum JF → Option Context → Keywords → Jl SymReg.Loss.Reply)
   (tree : E) (X : JMat JF) (o : EvalOptions) (t b : Option Bool) (kws : Keywords),
   evalTree run tree X o t b none none kws =
-    (run tree X o.operators (selectContext o t b none) (remainingKeywords kws)).map
+    (run tree X o.operators (selectContext o t none) (remainingKeywords kws)).map
       SymReg.Loss.dispatchReply
 
 private theorem evalForwardingContract_holds : evalForwardingContract := by
@@ -462,12 +452,12 @@ def callableForwarding : Prop := ∀ (E X : Type) (tree : E) (data : X)
   let observe := fun (_ : E) (_ : X) (_ : OpEnum JF) (ks : Keywords) =>
     (Except.ok (keywordValue key ks) : Jl (Option Nat))
   callTree observe tree data o kws = .ok (effectiveKeywords key (keywordValue key
-    [("turbo", if o.shared.turbo then 1 else 0), ("bumper", if o.shared.bumper then 1 else 0)]) kws) ∧
+    [("turbo", if o.shared.turbo then 1 else 0)]) kws) ∧
   callGradient (fun e x ops _ ks => observe e x ops ks) tree data o kws = .ok (effectiveKeywords key (keywordValue key
     [("turbo", if o.shared.turbo then 1 else 0)]) kws)
 theorem callableForwarding_holds : callableForwarding := by
   intro E X tree data o kws key
-  simp [callTree, callGradient, callKeywords, gradCallKeywords, Expressions.mergeMetadata,
+  simp [callTree, callGradient, callKeywords, Expressions.mergeMetadata,
     keywordLookup_fold]
 
 /-- Reuses the expression-level enum selection law rather than a second

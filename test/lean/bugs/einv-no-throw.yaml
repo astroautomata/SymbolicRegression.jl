@@ -19,7 +19,7 @@ reproducer: |
   # Tree 1 / atan(x1), targets [0, 1], inverting at x1. The first inverse step gives 1 / 0 = Inf
   # on row 1 (masked invalid) and 1 on row 2 (valid), so the recursion continues and applies
   # tan to every row, including Inf: tan(Inf) throws DomainError instead of masking the row
-  # (src/EvaluateInverse.jl:102-120,297-310).
+  # (src/EvaluateInverse.jl:116-134,308-321).
   opts = Options(; binary_operators=[+, *, /], unary_operators=[atan], mutations=[BacksolveMutation() => 1.0])
   ops = opts.operators
   x1 = Node{Float64}(; feature=1)
@@ -49,7 +49,7 @@ expected: |-
 promised_by: |-
   The masked inversion path exists to remove rows outside the inverse domain.
 cause: |-
-  src/EvaluateInverse.jl:102-120: A later inverse can throw on a nonfinite row that an earlier step already marked invalid.
+  src/EvaluateInverse.jl:55-74,288-292,313-318: InvalidPropagating guards sibling evaluation only. If any row remains valid, degn_invert! still applies the next inverse to every row, including those previously marked invalid.
 possible_fix: "Skip inverse application on rows with a false mask."
 duplicates:
   issues: []

@@ -6,7 +6,7 @@ const EI = SR.EvaluateInverseModule
 # Tree 1 / atan(x1), targets [0, 1], inverting at x1. The first inverse step gives 1 / 0 = Inf
 # on row 1 (masked invalid) and 1 on row 2 (valid), so the recursion continues and applies
 # tan to every row, including Inf: tan(Inf) throws DomainError instead of masking the row
-# (src/EvaluateInverse.jl:102-120,297-310).
+# (src/EvaluateInverse.jl:116-134,308-321).
 opts = Options(;
     binary_operators=[+, *, /],
     unary_operators=[atan],

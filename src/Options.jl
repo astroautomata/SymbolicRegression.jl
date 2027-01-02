@@ -428,7 +428,7 @@ const OPTION_DESCRIPTIONS = """- `defaults`: What set of defaults to use for `Op
 - `turbo`: Whether to use `LoopVectorization.@turbo` to evaluate expressions.
     This can be significantly faster, but is only compatible with certain
     operators. *Experimental!*
-- `bumper`: Whether to use Bumper.jl for faster evaluation. *Experimental!*
+- `bumper`: Deprecated; has no effect.
 - `migration`: Whether to migrate equations between processes.
 - `hof_migration`: Whether to migrate equations from the hall of fame
     to processes.
@@ -633,7 +633,6 @@ $(OPTION_DESCRIPTIONS)
     ###           batching
     ###           batch_size
     ###           turbo
-    ###           bumper
     ###           autodiff_backend
     ## 12. Determinism:
     ###           [others, passed to `equation_search`]
@@ -692,7 +691,6 @@ $(OPTION_DESCRIPTIONS)
     batching::Union{Bool,Symbol,Nothing}=nothing,
     batch_size::Union{Nothing,Integer}=nothing,
     turbo::Bool=false,
-    bumper::Bool=false,
     autodiff_backend::Union{AbstractADType,Symbol,Nothing}=nothing,
     ## 12. Determinism:
     deterministic::Bool=false,
@@ -726,6 +724,7 @@ $(OPTION_DESCRIPTIONS)
     npopulations::Union{Nothing,Integer}=nothing,
     npop::Union{Nothing,Integer}=nothing,
     probability_negate_constant::Union{Real,Nothing}=nothing,
+    bumper::Union{Bool,Nothing}=nothing,
     deprecated_return_state::Union{Bool,Nothing}=nothing,
     unary_operators=nothing,
     binary_operators=nothing,
@@ -801,6 +800,9 @@ $(OPTION_DESCRIPTIONS)
     if npopulations !== nothing
         Base.depwarn("`npopulations` is deprecated. Use `populations` instead.", :Options)
         populations = npopulations
+    end
+    if bumper !== nothing
+        Base.depwarn("`bumper` is deprecated and has no effect.", :Options)
     end
     if probability_negate_constant !== nothing
         probability_flip_constant_sign !== nothing && throw(
@@ -1204,7 +1206,6 @@ $(OPTION_DESCRIPTIONS)
         typeof(plugin_tuple),
         popmember_type,
         turbo,
-        bumper,
         deprecated_return_state::Union{Bool,Nothing},
         typeof(_autodiff_backend),
         print_precision,
@@ -1224,7 +1225,6 @@ $(OPTION_DESCRIPTIONS)
         maxsize,
         maxdepth,
         Val(turbo),
-        Val(bumper),
         migration,
         hof_migration,
         should_simplify,

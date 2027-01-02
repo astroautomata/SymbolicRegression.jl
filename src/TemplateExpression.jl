@@ -29,7 +29,6 @@ using DynamicExpressions:
     preserve_sharing
 using DynamicExpressions.InterfacesModule:
     ExpressionInterface, Interfaces, @implements, all_ei_methods_except, Arguments
-using DynamicExpressions.ExpressionModule: _copy
 
 using ..UtilsModule: FixKws
 using ..CoreModule:
@@ -77,7 +76,7 @@ function Base.getindex(pv::ParamVector, I::ValidVector)
     return ValidVector(data, I.valid)
 end
 function Base.copy(pv::ParamVector)
-    return ParamVector(copy(pv._data))
+    return ParamVector(map(DE.copy_value, pv._data))
 end
 
 """
@@ -408,10 +407,9 @@ has_params(ex::TemplateExpression) = has_params(get_metadata(ex).structure)
     return combine(get_metadata(ex).structure, args...)
 end
 
-function Base.copy(e::TemplateExpression)
-    ts = get_contents(e)
-    copy_ts = NamedTuple{keys(ts)}(map(copy, values(ts)))
-    copy_parameters = _copy(get_metadata(e).parameters::NamedTuple)
+function Base.copy(e::TemplateExpression; kws...)
+    copy_ts = map(t -> copy(t; kws...), get_contents(e))
+    copy_parameters = map(copy, get_metadata(e).parameters::NamedTuple)
     return with_metadata(with_contents(e, copy_ts); parameters=copy_parameters)
 end
 function DE.get_contents(e::TemplateExpression)
@@ -466,6 +464,15 @@ function DE.get_scalar_constants(e::TemplateExpression)
     return flat_constants, refs
 end
 function DE.set_scalar_constants!(e::TemplateExpression, constants, refs)
+    n_constants = sum(r -> r.n, refs)
+    if has_params(e)
+        n_constants += sum(DE.count_scalar_constants, values(get_metadata(e).parameters))
+    end
+    length(constants) == n_constants || throw(
+        DimensionMismatch(
+            "Expected $n_constants scalar constants, got $(length(constants))"
+        ),
+    )
     cursor = Ref(1)
     foreach(values(get_contents(e)), refs) do tree, r
         n = r.n
@@ -603,7 +610,7 @@ function EB.create_expression(
 
     operators = options.operators
     variable_names = embed ? dataset.variable_names : nothing
-    eval_context = EvalContext(; turbo=options.turbo, bumper=options.bumper)
+    eval_context = EvalContext(; turbo=options.turbo)
     inner_expressions = _build_inner_template_expressions(
         inner_expression_type,
         t,
@@ -640,7 +647,7 @@ function EB.extra_init_params(
                 options,
             )
         else
-            _copy(get_metadata(prototype).parameters::NamedTuple)
+            map(copy, get_metadata(prototype).parameters::NamedTuple)
         end
         # COV_EXCL_STOP
     end
@@ -839,13 +846,8 @@ function _with_call_time_buffer(contents::NamedTuple, eval_context::EvalContext)
 end
 function _with_call_time_buffer(ex::AbstractComposableExpression, eval_context::EvalContext)
     stored = get_eval_context(ex)
-    stored.bumper isa Val{true} && return ex
-    merged = EvalContext(
-        stored.turbo,
-        stored.bumper,
-        stored.early_exit,
-        eval_context.buffer,
-        stored.use_fused,
+    merged = EvalContext(;
+        stored.turbo, stored.early_exit, eval_context.buffer, stored.use_fused
     )
     return with_metadata(ex; eval_context=merged)
 end
@@ -992,7 +994,7 @@ function _template_crossover_child(
             return key == context ? crossed_inner : copy(raw_contents[key])
         end,
     )
-    new_parameters = _copy(get_metadata(ex).parameters::NamedTuple)
+    new_parameters = map(copy, get_metadata(ex).parameters::NamedTuple)
     return with_metadata(with_contents(ex, new_contents); parameters=new_parameters)
 end
 
@@ -1044,13 +1046,13 @@ function MM.condition_mutate_constant!(
 end
 
 """We combine the operators of each inner expression."""
-function DE.combine_operators(
+function DE.combine_operators!(
     ex::TemplateExpression{T,N}, operators::Union{AbstractOperatorEnum,Nothing}=nothing
 ) where {T,N}
     raw_contents = get_contents(ex)
     function_keys = keys(raw_contents)
     new_contents = NamedTuple{function_keys}(
-        map(Base.Fix2(DE.combine_operators, operators), values(raw_contents))
+        map(Base.Fix2(DE.combine_operators!, operators), values(raw_contents))
     )
     return with_contents(ex, new_contents)
 end

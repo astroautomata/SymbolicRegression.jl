@@ -205,7 +205,7 @@ theorem workerFunctionArguments_holds : workerFunctionArguments := by
 /-- Worker import choice, src/Configure.jl:270-321. The extension scan keeps
 source-table order and appends explicit imports without deduplicating them. -/
 def relevantExtensions : List String :=
-  ["Bumper", "CUDA", "ClusterManagers", "Enzyme", "LoopVectorization", "Mooncake",
+  ["CUDA", "ClusterManagers", "Enzyme", "LoopVectorization", "Mooncake",
    "SymbolicUtils", "TensorBoardLogger", "Zygote"]
 
 structure ImportPlan where
@@ -312,7 +312,7 @@ def activateEnvironmentPlan (procs : List Nat) (project : String) : List (Nat ×
 def workerImportOrder : Prop := ∀ loaded filename requested,
   let plan := importModulePlan loaded filename requested
   plan.localFile = (if "SymbolicRegression" ∈ loaded then none else some filename) ∧
-  plan.imports = (["Bumper", "CUDA", "ClusterManagers", "Enzyme", "LoopVectorization",
+  plan.imports = (["CUDA", "ClusterManagers", "Enzyme", "LoopVectorization",
     "Mooncake", "SymbolicUtils", "TensorBoardLogger", "Zygote"].filter loaded.contains) ++
     requested.getD []
 

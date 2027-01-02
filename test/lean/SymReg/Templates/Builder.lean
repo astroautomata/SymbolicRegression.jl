@@ -5,7 +5,7 @@ import SymReg.Templates.TemplateInit
 (`src/ExpressionBuilder.jl`), the default expression specs (`src/ExpressionSpec.jl`,
 `src/TemplateExpression.jl:1174-1258`), the template builder hooks
 (`src/TemplateExpression.jl:569-649,703-705`) and composable construction
-(`src/ComposableExpression.jl:64-150`, `src/TemplateExpression.jl:835-851`).
+(`src/ComposableExpression.jl:64-150`, `src/TemplateExpression.jl:842-853`).
 Metadata is a NamedTuple of metadata values; `ref n` is a mutable object with identity `n`.
 SR defines no `ParametricExpression` methods: a DE `ParametricExpression` goes through the
 generic `AbstractExpression` builder, with its parameter matrix among the expression options.
@@ -442,7 +442,6 @@ theorem specDefaults_holds : specDefaults := by
 /-- An `EvalContext`; `buffer` is the identity of an `ArrayBuffer`, if any. -/
 structure ECtx where
   turbo : Bool
-  bumper : Bool
   earlyExit : Bool
   buffer : Option Nat
   useFused : Bool
@@ -458,35 +457,31 @@ def composableCtx (kws : List String) (ctx : Option ECtx) : Jl (Option ECtx) :=
     | none => pure none
   else throw (.argumentError "Invalid keyword argument(s)")
 
-/-- `_with_call_time_buffer` on one inner expression, `src/TemplateExpression.jl:835-851`;
-`dflt` is `EvalContext()` (`get_eval_context`, `src/ComposableExpression.jl:180-182`). -/
+/-- `_with_call_time_buffer` on one inner expression, `src/TemplateExpression.jl:842-853`;
+`dflt` is `EvalContext()` (`get_eval_context`, `src/ComposableExpression.jl:183-185`). -/
 def withCallBuffer (dflt : ECtx) (stored : Option ECtx) (call : Option ECtx) : Option ECtx :=
   match call with
   | none => stored
   | some c => match c.buffer with
     | none => stored
-    | some b =>
-      let s := stored.getD dflt
-      if s.bumper then stored else some { s with buffer := some b }
+    | some b => some { stored.getD dflt with buffer := some b }
 
 /-- The constructor never stores an evaluation buffer and rejects unknown keywords; template
-evaluation lends the call's buffer to every inner expression without Bumper, keeping its other
-settings, and leaves inner expressions unchanged without a call buffer or with Bumper. -/
+evaluation lends the call's buffer to every inner expression, keeping its other settings,
+and leaves inner expressions unchanged without a call buffer. -/
 def composableBuffer : Prop :=
   ∀ (dflt : ECtx) (kws : List String) (ctx stored : Option ECtx) (call : ECtx) (b : Nat),
     (∀ c, composableCtx kws ctx = .ok (some c) → c.buffer = none) ∧
     (¬ kws.all (· = "eval_options") → composableCtx kws ctx = .error (.argumentError "Invalid keyword argument(s)")) ∧
     withCallBuffer dflt stored none = stored ∧
     (call.buffer = none → withCallBuffer dflt stored (some call) = stored) ∧
-    (call.buffer = some b → (stored.getD dflt).bumper = false →
-      withCallBuffer dflt stored (some call) = some { stored.getD dflt with buffer := some b }) ∧
-    (call.buffer = some b → (stored.getD dflt).bumper = true → withCallBuffer dflt stored (some call) = stored)
+    (call.buffer = some b →
+      withCallBuffer dflt stored (some call) = some { stored.getD dflt with buffer := some b })
 
 theorem composableBuffer_holds : composableBuffer := by
   intro dflt kws ctx stored call b
   refine ⟨fun c h => ?_, fun h => by simp [composableCtx, h]; rfl, rfl,
-    fun h => by simp [withCallBuffer, h], fun h hb => by simp [withCallBuffer, h, hb],
-    fun h hb => by simp [withCallBuffer, h, hb]⟩
+    fun h => by simp [withCallBuffer, h], fun h => by simp [withCallBuffer, h]⟩
   unfold composableCtx at h
   split at h
   · cases ctx with

@@ -470,3 +470,44 @@
         @test any(member -> isfinite(member.loss), hall_of_fame.members)
     end
 end
+
+@testitem "Masked inversion with operators that throw on Inf" tags = [:part1] begin
+    using SymbolicRegression
+    using SymbolicRegression.EvaluateInverseModule: eval_inverse_tree_array_masked
+    using DynamicExpressions: ArrayBuffer, EvalContext
+
+    options = Options(; binary_operators=(+, *, /), unary_operators=(cos, exp))
+    target = Node{Float64}(; feature=1)
+    x2 = Node{Float64}(; feature=2)
+    X = [1.0 2.0 3.0; 1.0 2.0 1000.0]
+    y = [1.0, 2.0, 3.0]
+    unary(op, l) = Node{Float64}(; op, l)
+    binary(op, l, r) = Node{Float64}(; op, l, r)
+
+    x = X[2, :]
+    overflows = [false, false, true]
+    for (sibling, expected) in (
+            unary(1, unary(2, x2)) => map(v -> v < 100 ? cos(exp(v)) : NaN, x),
+            unary(1, binary(1, unary(2, x2), x2)) =>
+                map(v -> v < 100 ? cos(exp(v) + v) : NaN, x),
+        ),
+        kws in (
+            (;),
+            (; eval_context=EvalContext(; early_exit=false)),
+            (; eval_context=EvalContext(; buffer=ArrayBuffer(zeros(8, 3), Ref(0)))),
+        )
+
+        values, valid = eval_inverse_tree_array_masked(
+            binary(1, target, sibling), X, options.operators, target, y; kws...
+        )
+        @test valid == .!overflows
+        @test values[valid] ≈ (y .- expected)[valid]
+    end
+
+    # No row survives an invalid constant subtree:
+    constant = unary(1, unary(2, Node{Float64}(; val=1000.0)))
+    _, valid = eval_inverse_tree_array_masked(
+        binary(1, target, constant), X, options.operators, target, y
+    )
+    @test !any(valid)
+end

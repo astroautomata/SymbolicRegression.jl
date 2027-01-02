@@ -929,12 +929,16 @@ Modelled as Reading A, matching the source comment. The theorem quantifies over 
 
 ## Q80. What a valid row of `eval_inverse_tree_array_masked` promises
 
-`src/EvaluateInverse.jl:102-120`. The docstring says row `i` is valid "only if" every inversion step and every sibling value is finite. The code marks a row valid exactly when that holds. Finite steps do not imply that the rewritten tree reproduces the target: `Fix2(/, 0)` inverts `y` to `y * 0 = 0`, so for `x1 / x2` with `x2 = 0` the row is valid with value 0 although `0 / 0 = NaN`.
+`src/EvaluateInverse.jl:116-134`. The docstring says row `i` is valid "only if" every inversion step and every sibling value is finite. `_eval_sibling` first enables early exit. If evaluation is incomplete, it retries without fusion or early exit. `InvalidPropagating` returns NaN for invalid operands without calling the operator (`src/EvaluateInverse.jl:28-74`). A nonfinite intermediate then invalidates that row even if the next operator could produce a finite result. Other rows can survive. The model assumes finite feature inputs or unfused evaluation because a fused first pass can hide invalid features (DE `src/Evaluate.jl:138-140`).
+
+Finite steps do not imply that the rewritten tree reproduces the target: `Fix2(/, 0)` inverts `y` to `y * 0 = 0`, so for `x1 / x2` with `x2 = 0` the row is valid with value 0 although `0 / 0 = NaN`.
 
 - Reading A: valid only means "all steps finite"; reproduction is not promised.
-- Reading B: a valid row is a row whose inverted value reproduces the target (the purpose of the inversion, `src/EvaluateInverse.jl:68-79`, and of feeding the targets to the backsolve fit).
+- Reading B: a valid row is a row whose inverted value reproduces the target (the purpose of the inversion, `src/EvaluateInverse.jl:82-93`, and of feeding the targets to the backsolve fit).
 
 Modelled Reading B for `einv-mask-sound` (refuted). `einv-masked-row-spec` proves the code matches Reading A, and `einv-right-inverse-reproduces` proves Reading B for operators that are right inverses wherever finite.
+
+The sibling retry does not guard inverse calls. `degn_invert!` still applies the inverse to every row (`src/EvaluateInverse.jl:308-321`). Inverting `1 / atan(x1)` at `x1` for targets `[0, 1]` masks the first row but keeps the second, so recursion continues and `tan(Inf)` throws (`einv-no-throw`).
 
 ## Q81. Inverse of `Fix2(safe_pow, a)` on negative bases
 

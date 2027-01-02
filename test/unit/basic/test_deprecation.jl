@@ -28,6 +28,8 @@
     recorder_file_options = @test_deprecated Options(; recorder_file="legacy_trace.json")
     @test recorder_file_options.tracing_file == "legacy_trace.json"
 
+    @test_deprecated Options(; bumper=true)
+
     options = Options(; mutationWeights=[1.0 for i in 1:8])
     @test only(
         weight for (mutation, weight) in options.mutations if mutation isa AddNodeMutation

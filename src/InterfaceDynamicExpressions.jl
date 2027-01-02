@@ -92,10 +92,7 @@ which speed up evaluation significantly.
         operators = DE.get_operators(tree, options)
         eval_context_kws = if takes_eval_context(operators)
             de_eval_context = if isnothing(eval_context)
-                EvalContext(;
-                    turbo=something(turbo, options.turbo),
-                    bumper=something(bumper, options.bumper),
-                )
+                EvalContext(; turbo=something(turbo, options.turbo))
             else
                 eval_context
             end
@@ -384,13 +381,7 @@ end
 function (tree::Union{AbstractExpression,AbstractExpressionNode})(
     X, options::AbstractOptions; kws...
 )
-    return tree(
-        X,
-        DE.get_operators(tree, options);
-        turbo=options.turbo,
-        bumper=options.bumper,
-        kws...,
-    )
+    return tree(X, DE.get_operators(tree, options); turbo=options.turbo, kws...)
 end
 function DE.EvaluationHelpersModule._grad_evaluator(
     tree::Union{AbstractExpression,AbstractExpressionNode},

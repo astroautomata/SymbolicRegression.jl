@@ -1,6 +1,6 @@
 module SingleIterationModule
 
-using DynamicExpressions: AbstractExpression, simplify_tree!, combine_operators
+using DynamicExpressions: AbstractExpression, simplify_tree!, combine_operators!
 using ..UtilsModule: strictmap
 using ..CoreModule:
     AbstractOptions,
@@ -108,7 +108,7 @@ function optimize_and_simplify_population(
         if options.should_simplify
             tree = pop.members[j].tree
             tree = simplify_tree!(tree, options.operators)
-            tree = combine_operators(tree, options.operators)
+            tree = combine_operators!(tree, options.operators)
             pop.members[j].tree = tree
         end
         if options.should_optimize_constants && do_optimization[j]
