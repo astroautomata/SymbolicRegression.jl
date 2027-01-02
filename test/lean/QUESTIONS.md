@@ -841,11 +841,11 @@ Modelled as written. `pre-invalid-mode-diagnostic` refutes Reading A with `do_pr
 
 ## Q73. NaNs and infinities in tournament selection
 
-`src/Population.jl:209-231`.
+`src/Population.jl:200-224`.
 
-Tournament selection uses `isless` order for every place. The ranked loop fills the
-buffer before comparing with the current k-th cost. `pop-tournament-nan` and
-`pop-tournament-rank` cover the first-place and ranked paths.
+First place puts NaN last and keeps the earlier member on ties, including signed
+zeros. Lower places use `isless`; the ranked loop fills the buffer before comparing
+with the current k-th cost.
 
 ## Q74. Tiny positive Poisson rates
 

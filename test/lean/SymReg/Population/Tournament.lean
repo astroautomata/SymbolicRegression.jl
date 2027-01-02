@@ -27,7 +27,7 @@ def flt : JF → JF → Bool
   | .fin _, .posInf => true
   | .posInf, _ => false
 
-/-- Julia `isless` on `Float64`, the default order of `sortperm` (`src/Population.jl:274`):
+/-- Julia `isless` on `Float64`, the default order of `sortperm` (`src/Population.jl:267`):
 the IEEE order with NaN after every other value. -/
 def isless : JF → JF → Bool
   | .nan, _ => false
@@ -56,9 +56,6 @@ theorem isless_of_isless_not_isless {a b c : JF} (h1 : isless a b = true)
 theorem not_isless_trans {a b c : JF} (h1 : isless b a = false) (h2 : isless c b = false) :
     isless c a = false := by
   cases a <;> cases b <;> cases c <;> simp_all [isless, flt] <;> grind
-
-theorem isless_of_not_nan {a : JF} (h : isNaN a = false) : isless a .nan = true := by
-  cases a <;> simp_all [isless, isNaN]
 
 theorem isless_eq_flt_of_not_nan {a b : JF} (ha : isNaN a = false) (hb : isNaN b = false) :
     isless a b = flt a b := by
@@ -347,9 +344,9 @@ def rpow (x : Rat) : Nat → Rat
   | 0 => 1
   | k + 1 => rpow x k * x
 
-/-- `get_tournament_selection_weights(options)`, `src/Population.jl:244-254`:
+/-- `get_tournament_selection_weights(options)`, `src/Population.jl:237-247`:
 `k = collect(0:(n - 1)); prob_each = p * ((1 - p) .^ k)`. The per-task cache
-(`get!(CACHED_WEIGHTS[], (n, p))`, line 248) is keyed on exactly the inputs `(n, p)`, so a hit
+(`get!(CACHED_WEIGHTS[], (n, p))`, line 241) is keyed on exactly the inputs `(n, p)`, so a hit
 returns these same weights. Exact arithmetic. -/
 def tournamentWeights (n : Nat) (p : Rat) : List Rat :=
   (List.range n).map fun k => p * rpow (1 - p) k
@@ -459,7 +456,7 @@ def sbBackoff (w : List Rat) : Nat → Jl Nat
   | i + 1 => if w.getD i 1 = 0 then sbBackoff w i else pure (i + 1)
 
 /-- `StatsBase.sample(wv)` with uniform draw `u = rand()` (StatsBase `src/sampling.jl:586-605`),
-the tournament place of `src/Population.jl:208`. `isfinite(wsum)` always holds for exact
+the tournament place of `src/Population.jl:199`. `isfinite(wsum)` always holds for exact
 weights. -/
 def sbSample (w : List Rat) (u : Rat) : Jl Nat :=
   match w with
@@ -544,7 +541,7 @@ def shiftInsert (p : JF × Nat) (buf : List (JF × Nat)) : Nat → List (JF × N
     if isless p.1 b.1 then shiftInsert p (buf.set (j + 1) b) j
     else buf.set (j + 1) p
 
-/-- One iteration of the ranked loop in `src/Population.jl:219-229`.
+/-- One iteration of the ranked loop in `src/Population.jl:212-222`.
 The filled prefix has length `min k (i - 1)`, so `filled < k` models `i <= k`. -/
 def bottomkStep (k : Nat) (st : List (JF × Nat) × Nat) (x : JF) (i : Nat) :
     List (JF × Nat) × Nat :=
@@ -582,7 +579,7 @@ private def collectMultipliers {M W : Type} (precision : Loss.LossPrecision) (me
       let (tail, w'') := collectMultipliers precision member rest w'
       (tail.map (value :: ·), w'')
 
--- Source: src/Population.jl:198-204
+-- Source: src/Population.jl:189-195
 -- function adjusted_cost(i)
 --     member = members[idxs[i]]
 --     multipliers = strictmap(options.plugins, plugin_states) do plugin, pstate
@@ -646,8 +643,8 @@ theorem adjusted_one_infinite (precision : Loss.LossPrecision) (before after : N
     (List.replicate before (JF.fin 1) ++ .posInf :: List.replicate after (.fin 1)))) = _
   rw [hprod]
 
-/-- `_first_place_isless` (`src/Population.jl:184-191`) in the shared float model. Its signed-zero test cannot
-fire here because `JF` identifies the two zeros. -/
+/-- First-place comparison (`src/Population.jl:204`): strict `<` keeps the earlier
+member on ties, including signed zeros, and a non-NaN cost always beats NaN. -/
 def firstPlaceIsless (a b : JF) : Bool := flt a b || (isNaN b && !isNaN a)
 
 theorem firstPlaceIsless_eq (a b : JF) : firstPlaceIsless a b = isless a b := by
@@ -659,7 +656,7 @@ def firstMinGo : List JF → Nat → Nat → JF → Nat
   | c :: cs, i, bi, bc =>
     if firstPlaceIsless c bc then firstMinGo cs (i + 1) i c else firstMinGo cs (i + 1) bi bc
 
-/-- Position chosen in the sample by `src/Population.jl:209-231`: scan for first
+/-- Position chosen in the sample by `src/Population.jl:200-224`: scan for first
 place (an empty sample throws `BoundsError`), or read the index in the k-th buffer slot. -/
 def chooseIdx (costs : List JF) (winner : Nat) : Jl Nat :=
   if winner = 1 then
@@ -668,7 +665,7 @@ def chooseIdx (costs : List JF) (winner : Nat) : Jl Nat :=
     | c :: cs => pure (firstMinGo cs 2 1 c)
   else pure ((bottomk winner costs).getD (winner - 1) dflt).2
 
--- Source: src/Population.jl:196-232. Each hook sees the member reached through
+-- Source: src/Population.jl:187-225. Each hook sees the member reached through
 -- the live index vector, and the winning position is dereferenced again.
 structure TournamentState (M : Type) where
   members : List M
@@ -763,10 +760,10 @@ theorem bestOfSampleLive_member {M : Type} (state : TournamentState M)
         obtain ⟨i, hi, hmem⟩ := indexRead
         exact ⟨i, hmem, by simpa [hi] using h⟩
 
-/-- `_best_of_sample(members, idxs, options; plugin_states)`, `src/Population.jl:193-233`, with
+/-- `_best_of_sample(members, idxs, options; plugin_states)`, `src/Population.jl:184-226`, with
 `adj` the adjusted cost of a member. `pIsOne` is `p == 1.0`; `place` is the value
 `StatsBase.sample(get_tournament_selection_weights(options))` returns when `p != 1.0`
-(line 208). The adjusted costs are pure, so computing them all up front is equivalent to the
+(line 199). The adjusted costs are pure, so computing them all up front is equivalent to the
 lazy calls of the Julia code. -/
 def bestOfSampleCore {ι : Type} (members : List ι) (idxs : List Nat) (adj : ι → JF)
     (pIsOne : Bool) (place : Nat) : Jl ι := do
@@ -914,9 +911,8 @@ theorem tournament_member_holds : tournament_member := by
   obtain ⟨j, hj, m, hm, hres⟩ := bestOfSampleCore_member members idxs adj pIsOne place hne hb
   exact ⟨j, hj, m, hm, by simp [bestOfSample, hs, hres]⟩
 
-/-- Invariant of the first-place loop (`src/Population.jl:201-206`) under `isless`: the
-running best is `≤` every cost seen (with NaN last) and strictly `<` every cost seen before
-its position. -/
+/-- The running best is `≤` every cost seen (with NaN last) and strictly `<` every
+cost seen before its position. -/
 theorem firstMinGo_spec : ∀ (cs pre : List JF) (bi : Nat) (bc : JF),
     1 ≤ bi → bi ≤ pre.length → pre[bi - 1]? = some bc →
     (∀ x ∈ pre, isless x bc = false) →
@@ -956,9 +952,7 @@ theorem firstMinGo_spec : ∀ (cs pre : List JF) (bi : Nat) (bc : JF),
         · exact isless_irrefl x
       · intro t ht x hx
         rw [hpre t (by omega)] at hx
-        by_cases htb : t < bi - 1
-        · exact isless_trans hlt (hB t htb x hx)
-        · exact isless_of_isless_not_isless hlt (hA x (List.mem_of_getElem? hx))
+        exact isless_of_isless_not_isless hlt (hA x (List.mem_of_getElem? hx))
     · rename_i hnlt
       have := ih (pre ++ [c]) bi bc h1 (by simp; omega)
         (by rw [hpre _ (by omega)]; exact h3) ?_ ?_
@@ -972,8 +966,48 @@ theorem firstMinGo_spec : ∀ (cs pre : List JF) (bi : Nat) (bc : JF),
         rw [hpre t (by omega)] at hx
         exact hB t ht x hx
 
-/-- Property `pop-tournament-nan`: with `p == 1.0`, if some sampled member has a non-NaN
-adjusted cost, the winner's adjusted cost is not NaN. -/
+private theorem firstPlace_spec {ι : Type} (members : List ι) (idxs : List Nat) (adj : ι → JF)
+    (pIsOne : Bool) (place : Nat) (hb : ∀ i ∈ idxs, 1 ≤ i ∧ i ≤ members.length)
+    (hne : idxs ≠ []) (hw : pIsOne = true ∨ place = 1) :
+    ∃ j, j < idxs.length ∧ ∃ m, members[idxs.getD j 0 - 1]? = some m ∧
+      bestOfSampleCore members idxs adj pIsOne place = .ok m ∧
+      ∀ i, i < idxs.length → ∀ x, members[idxs.getD i 0 - 1]? = some x →
+        isless (adj x) (adj m) = false ∧ (i < j → isless (adj m) (adj x) = true) := by
+  obtain ⟨smp, hs, hl, hj⟩ := mapM_at1 members idxs hb
+  have hwin : (if pIsOne = true then 1 else place) = 1 := by
+    rcases hw with h | h <;> simp [h]
+  have hlen : (smp.map adj).length = idxs.length := by simp [hl]
+  cases hcs : smp.map adj with
+  | nil => exact absurd (List.length_eq_zero_iff.mp (by simpa [hcs] using hlen.symm)) hne
+  | cons c cs =>
+    obtain ⟨bw, hbw, h1, hA, hB⟩ := firstMinGo_spec cs [c] 1 c (by omega)
+      (by simp) rfl (by simp [isless_irrefl]) (by intro t ht; omega)
+    simp only [List.length_singleton, List.singleton_append, Nat.reduceAdd] at hbw h1 hA hB
+    have hch : chooseIdx (smp.map adj) (if pIsOne = true then 1 else place) =
+        .ok (firstMinGo cs 2 1 c) := by
+      rw [hwin, hcs]; rfl
+    have hwlt : firstMinGo cs 2 1 c ≤ smp.length := by
+      have hlen' : (c :: cs).length = smp.length := by rw [← hcs, List.length_map]
+      have := (List.getElem?_eq_some_iff.1 hbw).1
+      omega
+    let j := firstMinGo cs 2 1 c - 1
+    have hj' : j < smp.length := by dsimp [j]; omega
+    have hbw' : adj smp[j] = bw := by
+      have hmap : (smp.map adj)[j]? = (smp[j]?).map adj := by simp
+      rw [hcs, show (c :: cs)[j]? = some bw from hbw, List.getElem?_eq_getElem hj'] at hmap
+      simpa using hmap.symm
+    refine ⟨j, by omega, smp[j], ?_, ?_, ?_⟩
+    · rw [← hj _ (by omega), List.getElem?_eq_getElem]
+    · simp only [bestOfSampleCore, hs, hch, bind, Except.bind]
+      exact at1_ok smp _ h1 hwlt
+    · rw [hbw']
+      intro i hi x hx
+      rw [← hj i hi] at hx
+      have hxi : (c :: cs)[i]? = some (adj x) := by rw [← hcs]; simp [hx]
+      exact ⟨hA _ (List.mem_of_getElem? hxi), fun hij => hB i hij _ hxi⟩
+
+/-- Property `pop-tournament-nan`: if some sampled cost is not NaN, the
+first-place winner's cost is not NaN. -/
 def tournament_nan : Prop :=
   ∀ (ι : Type) (members : List ι) (idxs : List Nat) (adj : ι → JF) (m : ι),
     (∀ i ∈ idxs, 1 ≤ i ∧ i ≤ members.length) → idxs.Nodup →
@@ -982,49 +1016,18 @@ def tournament_nan : Prop :=
 
 theorem tournament_nan_holds : tournament_nan := by
   intro ι members idxs adj m hb _ ⟨i, hi, x, hx, hxn⟩ hres
-  obtain ⟨smp, hs, hl, hj⟩ := mapM_at1 members idxs hb
+  have hne : idxs ≠ [] := by rintro rfl; simp at hi
+  obtain ⟨_, _, w, _, hr, hbest⟩ := firstPlace_spec members idxs adj true 1 hb hne (.inl rfl)
+  have heq : w = m := Except.ok.inj (hr.symm.trans hres)
+  subst w
   obtain ⟨t, ht, hit⟩ := List.getElem_of_mem hi
-  have hxmem : adj x ∈ smp.map adj := by
-    have hst : smp[t]? = some x := by
-      have h1 := hj t (by omega)
-      rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem ht] at h1
-      simpa [hit, hx] using h1
-    exact List.mem_map.mpr ⟨x, List.mem_of_getElem? hst, rfl⟩
-  cases hcs : smp.map adj with
-  | nil => rw [hcs] at hxmem; simp at hxmem
-  | cons c cs =>
-    obtain ⟨bw, hbw, h1, hA, _⟩ := firstMinGo_spec cs [c] 1 c (by omega)
-      (by simp) rfl (by simp [isless_irrefl]) (by intro _ h; omega)
-    simp only [List.length_singleton, List.singleton_append, Nat.reduceAdd] at hbw h1 hA
-    have hch : chooseIdx (smp.map adj) 1 = .ok (firstMinGo cs 2 1 c) := by
-      rw [hcs]; rfl
-    have hwlt : firstMinGo cs 2 1 c ≤ smp.length := by
-      have hlen : (c :: cs).length = smp.length := by rw [← hcs, List.length_map]
-      have := (List.getElem?_eq_some_iff.1 hbw).1
-      omega
-    simp only [bestOfSampleCore, hs, ↓reduceIte, hch, bind, Except.bind,
-      at1_ok smp _ h1 hwlt, Except.ok.injEq] at hres
-    subst hres
-    have hbw' : adj (smp[firstMinGo cs 2 1 c - 1]'(by omega)) = bw := by
-      have hmap : (smp.map adj)[firstMinGo cs 2 1 c - 1]? = (smp[firstMinGo cs 2 1 c - 1]?).map adj := by
-        simp
-      rw [hcs, hbw, List.getElem?_eq_getElem (by omega)] at hmap
-      simp at hmap
-      exact hmap.symm
-    rw [hbw']
-    cases hbw_eq : bw with
-    | nan =>
-      have hlt := isless_of_not_nan hxn
-      have hge := hA (adj x) (hcs ▸ hxmem)
-      rw [hbw_eq] at hge
-      rw [hlt] at hge
-      cases hge
-    | _ => rfl
+  have hget : idxs.getD t 0 = i := by simp [List.getD_eq_getElem?_getD, ht, hit]
+  have hxt : members[idxs.getD t 0 - 1]? = some x := by rwa [hget]
+  have hge := (hbest t ht x hxt).1
+  cases hm : adj m <;> cases ha : adj x <;> simp_all [isNaN, isless]
 
-/-- Property `pop-tournament-first-min`: when the first place is taken (`p == 1.0`, or the
-drawn place is 1) and no sampled adjusted cost is NaN, the winner has the minimal adjusted cost
-`L(member.cost) * prod(multipliers)` of the sample, and it is the first sampled position with
-that cost (strict `<`). -/
+/-- Property `pop-tournament-first-min`: when no adjusted cost is NaN, the
+first-place winner is the first occurrence of the minimum. Signed zeros are equal. -/
 def tournament_first_min : Prop :=
   ∀ (ι : Type) (members : List ι) (idxs : List Nat) (adj : ι → JF) (pIsOne : Bool) (place : Nat),
     (∀ i ∈ idxs, 1 ≤ i ∧ i ≤ members.length) → idxs ≠ [] → (pIsOne = true ∨ place = 1) →
@@ -1036,60 +1039,14 @@ def tournament_first_min : Prop :=
 
 theorem tournament_first_min_holds : tournament_first_min := by
   intro ι members idxs adj pIsOne place hb hne hw hnan
-  obtain ⟨smp, hs, hl, hj⟩ := mapM_at1 members idxs hb
-  have hwin : (if pIsOne = true then 1 else place) = 1 := by
-    rcases hw with h | h <;> simp [h]
-  have hsn : ∀ x ∈ smp.map adj, isNaN x = false := by
-    intro y hy
-    simp only [List.mem_map] at hy
-    obtain ⟨x, hx, rfl⟩ := hy
-    obtain ⟨t, ht, hxt⟩ := List.getElem_of_mem hx
-    have h1 := hj t (by omega)
-    rw [List.getElem?_eq_getElem ht, hxt] at h1
-    have hmem : idxs.getD t 0 ∈ idxs := by
-      rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem (by omega)]
-      simp
-    exact hnan _ hmem x h1.symm
-  cases hcs : smp.map adj with
-  | nil => cases idxs with
-    | nil => exact absurd rfl hne
-    | cons _ _ => simp at hl; cases smp with
-      | nil => simp at hl
-      | cons _ _ => simp at hcs
-  | cons c cs =>
-    rw [hcs] at hsn
-    obtain ⟨bw, hbw, h1, hA, hB⟩ := firstMinGo_spec cs [c] 1 c (by omega)
-      (by simp) rfl (by simp [isless_irrefl]) (by intro t ht; omega)
-    simp only [List.length_singleton, List.singleton_append] at hbw h1 hA hB
-    have hlenc : cs.length + 1 = smp.length := by
-      have := congrArg List.length hcs; simp at this; omega
-    have hch : chooseIdx (smp.map adj) (if pIsOne = true then 1 else place) =
-        .ok (firstMinGo cs 2 1 c) := by
-      rw [hwin, hcs]; rfl
-    have hwlt : firstMinGo cs 2 1 c ≤ smp.length := by
-      have := (List.getElem?_eq_some_iff.1 hbw).1; simp at this; omega
-    have hmap : ∀ t, t < smp.length → (smp.map adj)[t]? = (smp[t]?).map adj := by
-      intro t _; simp
-    have hbwn : isNaN bw = false := hsn bw (List.mem_of_getElem? hbw)
-    refine ⟨firstMinGo cs 2 1 c - 1, by omega, smp[firstMinGo cs 2 1 c - 1]'(by omega), ?_, ?_, ?_⟩
-    · rw [← hj _ (by omega), List.getElem?_eq_getElem]
-    · simp only [bestOfSampleCore, hs, hch, bind, Except.bind]
-      exact at1_ok smp _ h1 hwlt
-    · have hbw' : adj (smp[firstMinGo cs 2 1 c - 1]'(by omega)) = bw := by
-        have := hmap (firstMinGo cs 2 1 c - 1) (by omega)
-        rw [hcs, hbw, List.getElem?_eq_getElem (by omega)] at this
-        simp at this; exact this.symm
-      rw [hbw']
-      intro i hi x hx
-      rw [← hj i hi] at hx
-      have hxi : (c :: cs)[i]? = some (adj x) := by
-        rw [← hcs]; simp [hx]
-      have hxn : isNaN (adj x) = false := hsn _ (List.mem_of_getElem? hxi)
-      refine ⟨?_, fun hij => ?_⟩
-      · rw [← isless_eq_flt_of_not_nan hxn hbwn]
-        exact hA _ (List.mem_of_getElem? hxi)
-      · rw [← isless_eq_flt_of_not_nan hbwn hxn]
-        exact hB i hij _ hxi
+  obtain ⟨j, hj, m, hm, hres, hbest⟩ := firstPlace_spec members idxs adj pIsOne place hb hne hw
+  have hget (i : Nat) (hi : i < idxs.length) : idxs.getD i 0 ∈ idxs := by
+    simp [List.getD_eq_getElem?_getD, hi]
+  have hmn := hnan _ (hget j hj) m hm
+  refine ⟨j, hj, m, hm, hres, fun i hi x hx => ?_⟩
+  have hxn := hnan _ (hget i hi) x hx
+  rw [← isless_eq_flt_of_not_nan hxn hmn, ← isless_eq_flt_of_not_nan hmn hxn]
+  exact hbest i hi x hx
 
 /-- Number of costs in `l` satisfying `f`. -/
 def countIf (l : List JF) (f : JF → Bool) : Nat := (l.filter f).length
@@ -1099,22 +1056,22 @@ private def insertSorted (p : JF × Nat) : List (JF × Nat) → List (JF × Nat)
   | [] => [p]
   | q :: qs => if isless p.1 q.1 then p :: q :: qs else q :: insertSorted p qs
 
-private theorem insertSorted_length (p : JF × Nat) :
-    ∀ l : List (JF × Nat), (insertSorted p l).length = l.length + 1
-  | [] => rfl
-  | q :: qs => by
-    simp only [insertSorted]
-    split <;> simp [insertSorted_length p qs]
-
-private theorem mem_insertSorted (p x : JF × Nat) :
-    ∀ l : List (JF × Nat), x ∈ insertSorted p l ↔ x = p ∨ x ∈ l
-  | [] => by simp [insertSorted]
+private theorem insertSorted_perm (p : JF × Nat) :
+    ∀ l : List (JF × Nat), (insertSorted p l).Perm (p :: l)
+  | [] => List.Perm.refl _
   | q :: qs => by
     simp only [insertSorted]
     split
-    · simp
-    · simp only [List.mem_cons, mem_insertSorted p x qs]
-      grind
+    · exact List.Perm.refl _
+    · exact (List.Perm.cons q (insertSorted_perm p qs)).trans (.swap p q qs)
+
+private theorem insertSorted_length (p : JF × Nat) (l : List (JF × Nat)) :
+    (insertSorted p l).length = l.length + 1 :=
+  (insertSorted_perm p l).length_eq
+
+private theorem mem_insertSorted (p x : JF × Nat) (l : List (JF × Nat)) :
+    x ∈ insertSorted p l ↔ x = p ∨ x ∈ l :=
+  (insertSorted_perm p l).mem_iff.trans List.mem_cons
 
 private theorem insertSorted_append_of_isless (p b : JF × Nat) :
     ∀ pre : List (JF × Nat), isless p.1 b.1 = true →
@@ -1157,43 +1114,11 @@ private theorem insertSorted_pairwise (p : JF × Nat) :
       · simpa using hnlt
       · exact hs.1 x hx
 
-private theorem insertSorted_nodup_snd (p : JF × Nat) :
-    ∀ l : List (JF × Nat), (l.map Prod.snd).Nodup → p.2 ∉ l.map Prod.snd →
-      ((insertSorted p l).map Prod.snd).Nodup
-  | [], _, _ => by simp [insertSorted]
-  | q :: qs, hn, hf => by
-    simp only [List.map_cons, List.nodup_cons, List.mem_cons, not_or] at hn hf
-    simp only [insertSorted]
-    split
-    · simp only [List.map_cons, List.nodup_cons, List.mem_cons, not_or]
-      exact ⟨hf, hn⟩
-    · simp only [List.map_cons, List.nodup_cons]
-      refine ⟨?_, insertSorted_nodup_snd p qs hn.2 hf.2⟩
-      intro hm
-      obtain ⟨x, hx, hxs⟩ := List.mem_map.mp hm
-      rcases (mem_insertSorted p x qs).mp hx with rfl | hx
-      · exact hf.1 hxs
-      · exact hn.1 (List.mem_map.mpr ⟨x, hx, hxs⟩)
-
-private theorem dropLast_append_getLast {α : Type} :
-    ∀ (l : List α) (h : l ≠ []), l.dropLast ++ [l.getLast h] = l
-  | [], h => absurd rfl h
-  | [_], _ => rfl
-  | _ :: b :: xs, _ => by
-    simp only [List.dropLast_cons_of_ne_nil (List.cons_ne_nil b xs), List.cons_append,
-      List.getLast_cons (List.cons_ne_nil b xs)]
-    congr 1
-    exact dropLast_append_getLast (b :: xs) (List.cons_ne_nil b xs)
-
-private theorem set_append_right {α : Type} :
-    ∀ (xs ys : List α) (i : Nat) (x : α), xs.length ≤ i →
-      (xs ++ ys).set i x = xs ++ ys.set (i - xs.length) x
-  | [], ys, i, x, _ => by simp
-  | a :: xs, ys, 0, _, h => by simp at h
-  | a :: xs, ys, i + 1, x, h => by
-    simp only [List.cons_append, List.set_cons_succ, List.length_cons]
-    rw [set_append_right xs ys i x (by simp at h; omega)]
-    simp [Nat.succ_sub_succ]
+private theorem insertSorted_nodup_snd (p : JF × Nat) (l : List (JF × Nat))
+    (hn : (l.map Prod.snd).Nodup) (hf : p.2 ∉ l.map Prod.snd) :
+    ((insertSorted p l).map Prod.snd).Nodup := by
+  apply ((insertSorted_perm p l).map Prod.snd).nodup_iff.mpr
+  exact List.nodup_cons.mpr ⟨hf, hn⟩
 
 private theorem shiftInsert_insertSorted :
     ∀ (n : Nat) (pre suf : List (JF × Nat)) (p old : JF × Nat),
@@ -1211,7 +1136,7 @@ private theorem shiftInsert_insertSorted :
     have hne : pre ≠ [] := by intro h; subst h; simp at hlen
     let pre' := pre.dropLast
     let b := pre.getLast hne
-    have hsplit : pre = pre' ++ [b] := (dropLast_append_getLast pre hne).symm
+    have hsplit : pre = pre' ++ [b] := (List.dropLast_concat_getLast hne).symm
     rw [hsplit] at hlen hsort ⊢
     have hlen' : pre'.length = n := by simp at hlen; omega
     have hsort' : pre'.Pairwise (fun a b => isless b.1 a.1 = false) ∧
@@ -1225,7 +1150,7 @@ private theorem shiftInsert_insertSorted :
     have hset (a : JF × Nat) :
         ((pre' ++ [b]) ++ old :: suf).set (n + 1) a = pre' ++ b :: a :: suf := by
       rw [List.append_assoc, List.singleton_append,
-        set_append_right pre' (b :: old :: suf) (n + 1) a (by omega),
+        List.set_append_right (n + 1) a (by omega),
         show n + 1 - pre'.length = 1 by omega]
       rfl
     simp only [shiftInsert, hget]
@@ -1256,16 +1181,6 @@ private structure BottomkInv (k : Nat) (seen : List JF) (buf : List (JF × Nat))
   homit : ∀ j v, j < seen.length → seen[j]? = some v →
     j + 1 ∉ (buf.take filled).map Prod.snd → ∀ p ∈ buf.take filled, isless v p.1 = false
 
-private theorem set_eq_take_cons_drop {α : Type} :
-    ∀ (l : List α) (i : Nat) (x : α), i < l.length →
-      l.set i x = l.take i ++ x :: l.drop (i + 1)
-  | [], _, _, h => by simp at h
-  | _ :: xs, 0, x, _ => by simp
-  | a :: xs, i + 1, x, h => by
-    simp only [List.set_cons_succ, List.take_succ_cons, List.cons_append, List.drop_succ_cons]
-    congr 1
-    exact set_eq_take_cons_drop xs i x (by simp at h; omega)
-
 private theorem bottomkStep_inv (k : Nat) (hk : 1 ≤ k) (seen : List JF)
     (buf : List (JF × Nat)) (filled : Nat) (x : JF) (inv : BottomkInv k seen buf filled) :
     let st' := bottomkStep k (buf, filled) x (seen.length + 1)
@@ -1289,7 +1204,7 @@ private theorem bottomkStep_inv (k : Nat) (hk : 1 ≤ k) (seen : List JF)
         insertSorted (x, seen.length + 1) (buf.take filled) ++ buf.drop (filled + 1) := by
       have hsplit : buf = buf.take filled ++ buf[filled] :: buf.drop (filled + 1) := by
         exact (List.set_getElem_self hbuf).symm.trans
-          (set_eq_take_cons_drop buf filled buf[filled] hbuf)
+          (by rw [List.set_eq_take_append_cons_drop, ite_eq_left hbuf])
       conv => lhs; rw [hsplit]
       exact shiftInsert_insertSorted filled (buf.take filled) (buf.drop (filled + 1))
         (x, seen.length + 1) buf[filled] hflen inv.hsort
@@ -1297,6 +1212,16 @@ private theorem bottomkStep_inv (k : Nat) (hk : 1 ≤ k) (seen : List JF)
         insertSorted (x, seen.length + 1) (buf.take filled) := by
       rw [hshift, List.take_append_of_le_length (by rw [insertSorted_length, hflen]; omega)]
       exact List.take_of_length_le (by rw [insertSorted_length, hflen]; omega)
+    have hfull' (j : Nat) (hj : j < (seen ++ [x]).length) :
+        j + 1 ∈ ((shiftInsert (x, seen.length + 1) buf filled).take (filled + 1)).map Prod.snd := by
+      rw [htake]
+      simp only [List.length_append, List.length_singleton] at hj
+      by_cases hje : j < seen.length
+      · obtain ⟨p, hp, hps⟩ := List.mem_map.mp (inv.hfull hf j hje)
+        exact List.mem_map.mpr ⟨p, (mem_insertSorted _ _ _).mpr (.inr hp), hps⟩
+      · have : j = seen.length := by omega
+        subst this
+        exact List.mem_map.mpr ⟨(x, seen.length + 1), (mem_insertSorted _ _ _).mpr (.inl rfl), rfl⟩
     refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · rw [hshift, List.length_append, insertSorted_length, hflen, List.length_drop, inv.hlen]; omega
     · simp only [List.length_append, List.length_singleton]; omega
@@ -1308,26 +1233,8 @@ private theorem bottomkStep_inv (k : Nat) (hk : 1 ≤ k) (seen : List JF)
       · exact ⟨by omega, by simp, by simp⟩
       · obtain ⟨h1, h2, h3⟩ := inv.hmem p hp
         exact ⟨h1, by simp; omega, by rw [hseen_old _ (by omega)]; exact h3⟩
-    · intro _ j hj
-      rw [htake]
-      simp only [List.length_append, List.length_singleton] at hj
-      by_cases hje : j < seen.length
-      · obtain ⟨p, hp, hps⟩ := List.mem_map.mp (inv.hfull hf j hje)
-        exact List.mem_map.mpr ⟨p, (mem_insertSorted _ _ _).mpr (.inr hp), hps⟩
-      · have : j = seen.length := by omega
-        subst this
-        exact List.mem_map.mpr ⟨(x, seen.length + 1), (mem_insertSorted _ _ _).mpr (.inl rfl), rfl⟩
-    · intro j v hj _ hnot
-      exfalso
-      apply hnot
-      rw [htake]
-      simp only [List.length_append, List.length_singleton] at hj
-      by_cases hje : j < seen.length
-      · obtain ⟨p, hp, hps⟩ := List.mem_map.mp (inv.hfull hf j hje)
-        exact List.mem_map.mpr ⟨p, (mem_insertSorted _ _ _).mpr (.inr hp), hps⟩
-      · have : j = seen.length := by omega
-        subst this
-        exact List.mem_map.mpr ⟨(x, seen.length + 1), (mem_insertSorted _ _ _).mpr (.inl rfl), rfl⟩
+    · exact fun _ => hfull'
+    · exact fun j _ hj _ hnot => (hnot (hfull' j hj)).elim
   · simp only [hf, ↓reduceIte]
     have hfeq : filled = k := by have := inv.hfilled; omega
     have hkle : k ≤ seen.length := by have := inv.hfilled; omega
@@ -1336,7 +1243,7 @@ private theorem bottomkStep_inv (k : Nat) (hk : 1 ≤ k) (seen : List JF)
       intro h; have hl := inv.hlen; rw [h] at hl; simp at hl; omega
     let pre := buf.dropLast
     let last := buf.getLast hne
-    have hsplit : buf = pre ++ [last] := (dropLast_append_getLast buf hne).symm
+    have hsplit : buf = pre ++ [last] := (List.dropLast_concat_getLast hne).symm
     have hpre_len : pre.length = k - 1 := by
       have := congrArg List.length hsplit; simp [inv.hlen] at this; omega
     have hlast : buf.getD (k - 1) dflt = last := by
@@ -1544,7 +1451,7 @@ theorem tournament_rank_holds : tournament_rank := by
   let pre := (bottomk place costs).dropLast
   let last := (bottomk place costs).getLast hne_out
   have hsplit : bottomk place costs = pre ++ [last] :=
-    (dropLast_append_getLast (bottomk place costs) hne_out).symm
+    (List.dropLast_concat_getLast hne_out).symm
   have hpre_len : pre.length = place - 1 := by
     have := congrArg List.length hsplit; simp [hout_len] at this; omega
   have hlast_get : (bottomk place costs).getD (place - 1) dflt = last := by

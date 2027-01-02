@@ -181,15 +181,6 @@ function best_of_sample(
     )
     return _best_of_sample(pop.members, idxs, options; plugin_states)
 end
-@inline _first_place_isless(cost, best) = isless(cost, best)
-@inline function _first_place_isless(
-    cost::T, best::T
-) where {T<:Union{Float16,Float32,Float64}}
-    # Compare floats directly in the hot scan, with the same NaN and signed-zero order as isless.
-    return (cost < best) | (isnan(best) & !isnan(cost)) |
-           ((cost == best) & signbit(cost) & !signbit(best))
-end
-
 function _best_of_sample(
     members::Vector{P}, idxs::Vector{Int}, options::AbstractOptions; plugin_states::Tuple
 ) where {T,L,N,P<:AbstractPopMember{T,L,N}}
@@ -210,7 +201,9 @@ function _best_of_sample(
         best_i, best_cost = 1, adjusted_cost(1)
         for i in 2:n
             cost = adjusted_cost(i)
-            _first_place_isless(cost, best_cost) && ((best_i, best_cost) = (i, cost))
+            if (cost < best_cost) | (isnan(best_cost) & !isnan(cost))
+                best_i, best_cost = i, cost
+            end
         end
         best_i
     else
