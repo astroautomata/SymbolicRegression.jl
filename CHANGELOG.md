@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.9.1](https://github.com/astroautomata/SymbolicRegression.jl/compare/v2.9.0...v2.9.1) (2027-01-02)
+
+
+### Bug Fixes
+
+* support dimensionless scalar ops, negation, and comparisons in dimensional analysis ([#796](https://github.com/astroautomata/SymbolicRegression.jl/issues/796)) ([674efc2](https://github.com/astroautomata/SymbolicRegression.jl/commit/674efc23af8f8fd912802498a4b9d4a8aa673367))
+
 ## [2.9.0](https://github.com/astroautomata/SymbolicRegression.jl/compare/v2.8.0...v2.9.0) (2027-01-02)
 
 
