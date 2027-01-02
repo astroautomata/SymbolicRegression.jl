@@ -1,4 +1,4 @@
-import SymReg.Loss.Core
+import SymReg.Data.Core
 import SymReg.Search.Scheduler
 
 namespace SymReg.Infra
@@ -467,17 +467,24 @@ theorem datasetWarningBoundary_holds : datasetWarningBoundary := by
     have off : ¬ (n > 50000 ∧ verbosity > 0) := by omega
     simp [datasetConfiguration, off]
 
-/-- Intended shape guarantee follows the diagnostic in src/Configure.jl:107.
-The constructor permits unequal weight lengths for numeric data, confirmed by
-repro/cfg-weights-shape.jl on Julia 1.12. The validator never reads weight length. -/
-def datasetWeightsShape : Prop := ∀ d n,
-  datasetConfiguration d n true [] = .ok () →
-  d.weights.isSome → (d.weights.getD []).length = n
+/-- The shape diagnostic in `src/Configure.jl:107` describes one weight per sample.
+The numeric constructor's average broadcasts singleton weights (`src/Dataset.jl:183-191`). -/
+def datasetWeightsShape : Prop := ∀ (a : SymReg.Data.In) units built,
+  SymReg.Data.construct a units (.ok ()) (.ok ()) none none (fun _ => .ok (.fin 1)) = .ok built →
+  datasetConfiguration built.fields a.matrix.ncols true [] = .ok () →
+  built.fields.weights.isSome → (built.fields.weights.getD []).length = a.matrix.ncols
 
 theorem datasetWeightsShape_refuted : ¬ datasetWeightsShape := by
   intro h
-  have bad := h ({ columns := [[.fin 1],[.fin 2],[.fin 3]], y := some [.fin 0,.fin 0,.fin 0], weights := some [.fin 1] } : SymReg.Loss.Basic) 3 (by decide) (by decide)
-  contradiction
+  let a : SymReg.Data.In := {
+    matrix := SymReg.Loss.columnsMatrix [[.fin 1], [.fin 2], [.fin 3]]
+    y := some [.fin 2, .fin 4, .fin 6]
+    weights := some [.fin 1] }
+  let units : SymReg.Data.UnitServices := ⟨pure, pure, pure, pure, fun _ => .ok none, fun _ => .ok none⟩
+  let run := SymReg.Data.construct a units (.ok ()) (.ok ()) none none (fun _ => .ok (.fin 1))
+  let built := run.toOption.get (by decide +kernel)
+  have bad := h a units built rfl (by decide +kernel) (by decide +kernel)
+  exact (by decide : (1 : Nat) ≠ 3) bad
 
 /-- src/Configure.jl:61-95. Warnings do not change return values. Operator
 identity sets and anonymity are runtime observations; checks retain their errors. -/

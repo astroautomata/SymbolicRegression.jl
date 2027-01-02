@@ -6,6 +6,7 @@ using DynamicExpressions:
     AbstractExpressionNode,
     ArrayBuffer,
     EvalContext,
+    Expression,
     get_tree,
     eval_tree_array
 using DynamicExpressions.EvaluateModule: reset_index!
@@ -112,6 +113,18 @@ end
     end
 )
 
+function _prediction_loss(
+    prediction, dataset::Dataset{T,L}, options::AbstractOptions
+)::L where {T<:DATA_TYPE,L<:LOSS_TYPE}
+    if is_weighted(dataset)
+        return _weighted_loss(
+            prediction, dataset.y::AbstractArray, dataset.weights, options.elementwise_loss
+        )
+    else
+        return _loss(prediction, dataset.y::AbstractArray, options.elementwise_loss)
+    end
+end
+
 # Evaluate the loss of a particular expression on the input dataset.
 function _eval_loss(
     tree::Union{AbstractExpression{T},AbstractExpressionNode{T}},
@@ -126,16 +139,7 @@ function _eval_loss(
         return L(Inf)
     end
 
-    loss_val = if is_weighted(dataset)
-        _weighted_loss(
-            prediction,
-            dataset.y::AbstractArray,
-            dataset.weights,
-            options.elementwise_loss,
-        )
-    else
-        _loss(prediction, dataset.y::AbstractArray, options.elementwise_loss)
-    end
+    loss_val = _prediction_loss(prediction, dataset, options)
 
     if regularization
         loss_val += dimensional_regularization(tree, dataset, options)
@@ -252,15 +256,27 @@ function score_func end
 """
     update_baseline_loss!(dataset::Dataset{T,L}, options::AbstractOptions) where {T<:DATA_TYPE,L<:LOSS_TYPE}
 
-Update the baseline loss of the dataset using the loss function specified in `options`.
+Set the baseline loss of the dataset to the loss of predicting `dataset.avg_y` everywhere,
+using the loss function specified in `options`.
+
+If there is no average, or if a custom loss needs an expression that combines several
+subexpressions, the baseline is the loss of an expression initialized with `init_value(T)`.
 """
 function update_baseline_loss!(
     dataset::Dataset{T,L}, options::AbstractOptions
 ) where {T<:DATA_TYPE,L<:LOSS_TYPE}
-    example_tree = create_expression(init_value(T), options, dataset)
-    # constructorof(options.node_type)(T; val=dataset.avg_y)
-    # TODO: It could be that the loss function is not defined for this example type?
-    baseline_loss = eval_loss(example_tree, dataset, options)
+    (; avg_y) = dataset
+    has_custom_loss =
+        !isnothing(options.loss_function) || !isnothing(options.loss_function_expression)
+    baseline_loss = if isnothing(avg_y) || has_custom_loss
+        # A constant `Expression` predicts its value. Other types, such as templates,
+        # combine subexpressions, so a constant in each one can predict anything.
+        predicts_value = !isnothing(avg_y) && options.expression_type <: Expression
+        value = predicts_value ? avg_y : init_value(T)
+        eval_loss(create_expression(value, options, dataset), dataset, options)
+    else
+        _prediction_loss(fill(avg_y, dataset.n), dataset, options)
+    end
     if isfinite(baseline_loss)
         dataset.baseline_loss = baseline_loss
         dataset.use_baseline = true

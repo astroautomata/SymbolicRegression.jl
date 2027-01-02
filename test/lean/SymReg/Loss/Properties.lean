@@ -101,19 +101,17 @@ private theorem baseline_write_frame {R L W : Type} (d : Nat)
   · intro a ha
     simp [ha]
 
-theorem baseline_effect_success {R L W T E : Type}
-    (init : LossEffect (BaselineWorld R L W) T)
-    (create : T → Nat → LossEffect (BaselineWorld R L W) E)
-    (eval : E → Nat → LossEffect (BaselineWorld R L W) L)
+theorem baseline_effect_success {R L W : Type}
+    (score : LossEffect (BaselineWorld R L W) L)
     (finite : L → LossEffect (BaselineWorld R L W) Bool)
     (one : LossEffect (BaselineWorld R L W) L)
-    (d : Nat) (start s₁ s₂ s₃ checked ready : BaselineWorld R L W)
-    (t : T) (e : E) (loss baseline : L) (enabled : Bool)
-    (hi : init start = (.ok t, s₁)) (hc : create t d s₁ = (.ok e, s₂))
-    (he : eval e d s₂ = (.ok loss, s₃)) (hf : finite loss s₃ = (.ok enabled, checked))
+    (d : Nat) (start scored checked ready : BaselineWorld R L W)
+    (loss baseline : L) (enabled : Bool)
+    (hs : score start = (.ok loss, scored))
+    (hf : finite loss scored = (.ok enabled, checked))
     (hOne : if enabled then baseline = loss ∧ ready = checked else
       one checked = (.ok baseline, ready)) :
-    ∃ after, updateBaselineFields init create eval finite one storeBaseline
+    ∃ after, updateBaselineFields score finite one storeBaseline
         storeBaselineEnabled d start = (.ok (), after) ∧
       (after.1 d).loss = baseline ∧ (after.1 d).enabled = enabled ∧
       (∀ a, (after.1 a).references = (ready.1 a).references) ∧
@@ -122,82 +120,81 @@ theorem baseline_effect_success {R L W T E : Type}
     baseline_write_frame d baseline enabled ready⟩
   cases enabled
   · simp only [Bool.false_eq_true, ↓reduceIte] at hOne
-    simp [updateBaselineFields, hi, hc, he, hf, hOne, storeBaseline, storeBaselineEnabled]
+    simp [updateBaselineFields, hs, hf, hOne, storeBaseline, storeBaselineEnabled]
   · simp only [↓reduceIte] at hOne
     obtain ⟨rfl, rfl⟩ := hOne
-    simp [updateBaselineFields, hi, hc, he, hf, storeBaseline, storeBaselineEnabled]
+    simp [updateBaselineFields, hs, hf, storeBaseline, storeBaselineEnabled]
 
-theorem baseline_effect_failures {R L W T E : Type}
-    (init : LossEffect (BaselineWorld R L W) T)
-    (create : T → Nat → LossEffect (BaselineWorld R L W) E)
-    (eval : E → Nat → LossEffect (BaselineWorld R L W) L)
-    (finite : L → LossEffect (BaselineWorld R L W) Bool)
-    (one : LossEffect (BaselineWorld R L W) L)
-    (d : Nat) (start : BaselineWorld R L W) :
-    let update := updateBaselineFields init create eval finite one storeBaseline
-      storeBaselineEnabled d start
-    (∀ err after, init start = (.error err, after) → update = (.error err, after)) ∧
+private def baseline_score_paths : Prop :=
+  ∀ (S D T E L : Type) (initial : InitValueMethod S T)
+    (create : T → D → LossEffect S E) (eval : E → D → LossEffect S L)
+    (predict : T → D → LossEffect S L) (d : D) (start : S) (avg : T)
+    (custom expressionSubtype : Bool),
+    let init := initValue initial
+    let fallback := baselineScore none custom expressionSubtype init create eval predict d start
+    let atAverage := baselineScore (some avg) true true init create eval predict d start
+    baselineScore (some avg) false expressionSubtype init create eval predict d start =
+      predict avg d start ∧
+    baselineScore (some avg) true false init create eval predict d start = fallback ∧
+    (∀ err after, create avg d start = (.error err, after) → atAverage = (.error err, after)) ∧
+    (∀ tree after, create avg d start = (.ok tree, after) → atAverage = eval tree d after) ∧
+    (∀ err after, init start = (.error err, after) → fallback = (.error err, after)) ∧
     ∀ t s₁, init start = (.ok t, s₁) →
-      (∀ err after, create t d s₁ = (.error err, after) → update = (.error err, after)) ∧
-      ∀ e s₂, create t d s₁ = (.ok e, s₂) →
-        ∀ err after, eval e d s₂ = (.error err, after) → update = (.error err, after) := by
+      (∀ err after, create t d s₁ = (.error err, after) → fallback = (.error err, after)) ∧
+      ∀ tree after, create t d s₁ = (.ok tree, after) → fallback = eval tree d after
+
+private theorem baseline_score_paths_holds : baseline_score_paths := by
+  intro S D T E L initial create eval predict d start avg custom expressionSubtype
   dsimp only
-  constructor
+  refine ⟨rfl, rfl, ?_, ?_, ?_, ?_⟩
   · intro err after h
-    simp [updateBaselineFields, h]
+    simp [baselineScore, h]
+  · intro tree after h
+    simp [baselineScore, h]
+  · intro err after h
+    simp [baselineScore, h]
   · intro t s₁ hi
     constructor
     · intro err after h
-      simp [updateBaselineFields, hi, h]
-    · intro e s₂ hc err after h
-      simp [updateBaselineFields, hi, hc, h]
+      simp [baselineScore, hi, h]
+    · intro tree after h
+      simp [baselineScore, hi, h]
 
 def baseline_update : Prop :=
-  ∀ (R W T E L : Type) (initial : InitValueMethod (BaselineWorld R L W) T)
-    (create : T → Nat → LossEffect (BaselineWorld R L W) E)
-    (eval : E → Nat → LossEffect (BaselineWorld R L W) L)
+  baseline_score_paths ∧
+  ∀ (R W L : Type) (score : LossEffect (BaselineWorld R L W) L)
     (finite : L → LossEffect (BaselineWorld R L W) Bool)
     (one : LossEffect (BaselineWorld R L W) L) (d : Nat) (start : BaselineWorld R L W),
-    let init := initValue initial
-    let update := updateBaselineFields init create eval finite one
-      storeBaseline storeBaselineEnabled d start
-    (∀ err after, init start = (.error err, after) → update = (.error err, after)) ∧
-    ∀ t s₁, init start = (.ok t, s₁) →
-      (∀ err after, create t d s₁ = (.error err, after) → update = (.error err, after)) ∧
-      ∀ e s₂, create t d s₁ = (.ok e, s₂) →
-        (∀ err after, eval e d s₂ = (.error err, after) → update = (.error err, after)) ∧
-        ∀ loss s₃, eval e d s₂ = (.ok loss, s₃) →
-          (∀ err after, finite loss s₃ = (.error err, after) → update = (.error err, after)) ∧
-          ∀ enabled checked, finite loss s₃ = (.ok enabled, checked) →
-            (enabled = false → ∀ err after, one checked = (.error err, after) →
-              update = (.error err, after)) ∧
-            ∀ value ready, (if enabled then value = loss ∧ ready = checked
-              else one checked = (.ok value, ready)) →
-              ∃ after, update = (.ok (), after) ∧ (after.1 d).loss = value ∧
-                (after.1 d).enabled = enabled
+    let update := updateBaselineFields score finite one storeBaseline storeBaselineEnabled d start
+    (∀ err after, score start = (.error err, after) → update = (.error err, after)) ∧
+    ∀ loss scored, score start = (.ok loss, scored) →
+      (∀ err after, finite loss scored = (.error err, after) → update = (.error err, after)) ∧
+      ∀ enabled checked, finite loss scored = (.ok enabled, checked) →
+        (enabled = false → ∀ err after, one checked = (.error err, after) →
+          update = (.error err, after)) ∧
+        ∀ value ready, (if enabled then value = loss ∧ ready = checked
+          else one checked = (.ok value, ready)) →
+          ∃ after, update = (.ok (), after) ∧ (after.1 d).loss = value ∧
+            (after.1 d).enabled = enabled
 
 theorem baseline_update_holds : baseline_update := by
-  intro R W T E L initial create eval finite one d start
-  let init := initValue initial
-  obtain ⟨initError, rest⟩ := baseline_effect_failures init create eval finite one d start
-  refine ⟨initError, ?_⟩
-  intro t s₁ hi
-  obtain ⟨createError, rest⟩ := rest t s₁ hi
-  refine ⟨createError, ?_⟩
-  intro e s₂ hc
-  refine ⟨rest e s₂ hc, ?_⟩
-  intro loss s₃ he
-  refine ⟨?_, ?_⟩
-  · intro err after hf
-    simp [updateBaselineFields, hi, hc, he, hf, init]
-  · intro enabled checked hf
+  refine ⟨baseline_score_paths_holds, ?_⟩
+  intro R W L score finite one d start
+  constructor
+  · intro err after hs
+    simp [updateBaselineFields, hs]
+  · intro loss scored hs
     refine ⟨?_, ?_⟩
-    · rintro rfl err after ho
-      simp [updateBaselineFields, hi, hc, he, hf, ho, init]
-    · intro value ready hv
-      obtain ⟨after, h, hl, hb, _⟩ := baseline_effect_success init create eval finite one
-        d start s₁ s₂ s₃ checked ready t e loss value enabled hi hc he hf hv
-      exact ⟨after, h, hl, hb⟩
+    · intro err after hf
+      simp [updateBaselineFields, hs, hf]
+    · intro enabled checked hf
+      refine ⟨?_, ?_⟩
+      · rintro rfl err after ho
+        simp [updateBaselineFields, hs, hf, ho]
+      · intro value ready hv
+        obtain ⟨after, h, hl, hb, _⟩ := baseline_effect_success score finite one
+          d start scored checked ready loss value enabled hs hf hv
+        exact ⟨after, h, hl, hb⟩
 
 example : initValue (S := Unit) (.numeric (T := JF) (fun s => (.ok (.fin 0), s))) () =
     (.ok (.fin 0), ()) := rfl
@@ -205,68 +202,78 @@ example : initValue (S := Unit) (.numeric (T := JF) (fun s => (.ok (.fin 0), s))
 example : initValue (S := Unit) (.extension (fun s => (.ok (3 : Int), s))) () =
     (.ok 3, ()) := rfl
 
+example :
+    let init : LossEffect Nat Nat := fun s => (.ok 0, s + 1)
+    let create : Nat → Unit → LossEffect Nat Nat := fun v _ s => (.ok (v + 1), s + 1)
+    let eval : Nat → Unit → LossEffect Nat Nat := fun v _ s => (.ok v, s)
+    let predict : Nat → Unit → LossEffect Nat Nat := fun v _ s => (.ok v, s)
+    baselineScore (some 3) true false init create eval predict () 0 = (.ok 1, 2) ∧
+      baselineScore (some 3) true true init create eval predict () 0 = (.ok 4, 1) ∧
+      baselineScore (some 3) false false init create eval predict () 0 = (.ok 3, 0) :=
+  ⟨rfl, rfl, rfl⟩
+
 private def ieeeFinite {S : Type} (v : SignedFloat) : LossEffect S Bool :=
   fun s => (.ok v.value.valid, s)
 
 private def ieeeOne {S : Type} : LossEffect S SignedFloat :=
   fun s => (.ok (.ordinary (.fin 1)), s)
 
-private def updateIEEEBaseline {R W T E : Type}
-    (initial : InitValueMethod (BaselineWorld R SignedFloat W) T)
-    (create : T → Nat → LossEffect (BaselineWorld R SignedFloat W) E)
-    (eval : E → Nat → LossEffect (BaselineWorld R SignedFloat W) SignedFloat)
+private def updateIEEEBaseline {R W : Type} (score : LossEffect (BaselineWorld R SignedFloat W) SignedFloat)
     (d : Nat) : LossEffect (BaselineWorld R SignedFloat W) Unit :=
-  updateBaselineFields (initValue initial) create eval ieeeFinite ieeeOne
-    storeBaseline storeBaselineEnabled d
+  updateBaselineFields score ieeeFinite ieeeOne storeBaseline storeBaselineEnabled d
 
 def baseline_finite : Prop :=
-  ∀ (R W T E : Type) (zero : LossEffect (BaselineWorld R SignedFloat W) T)
-    (create : T → Nat → LossEffect (BaselineWorld R SignedFloat W) E)
-    (eval : E → Nat → LossEffect (BaselineWorld R SignedFloat W) SignedFloat)
-    (d : Nat) (start s₁ s₂ s₃ : BaselineWorld R SignedFloat W)
-    (t : T) (e : E) (p : LossPrecision) (value : SignedFloat),
+  ∀ (R W : Type) (score : LossEffect (BaselineWorld R SignedFloat W) SignedFloat)
+    (d : Nat) (start scored : BaselineWorld R SignedFloat W)
+    (p : LossPrecision) (value : SignedFloat),
     value.Representable p →
     (∃ q, value.value = .fin q) →
-    zero start = (.ok t, s₁) →
-    create t d s₁ = (.ok e, s₂) →
-    eval e d s₂ = (.ok value, s₃) →
-    ∃ after, updateIEEEBaseline (.numeric zero) create eval d start =
+    score start = (.ok value, scored) →
+    ∃ after, updateIEEEBaseline score d start =
           (.ok (), after) ∧ (after.1 d).loss = value ∧ (after.1 d).enabled = true
 
 theorem baseline_finite_holds : baseline_finite := by
-  intro R W T E zero create eval d start s₁ s₂ s₃ t e p value _ hv hi hc he
+  intro R W score d start scored p value _ hv hs
   obtain ⟨q, hq⟩ := hv
-  have hf : ieeeFinite value s₃ = (.ok true, s₃) := by simp [ieeeFinite, hq, JF.valid]
-  obtain ⟨after, h, hl, hb, _⟩ := baseline_effect_success zero create eval ieeeFinite ieeeOne
-    d start s₁ s₂ s₃ s₃ s₃ t e value value true hi hc he hf ⟨rfl, rfl⟩
+  have hf : ieeeFinite value scored = (.ok true, scored) := by simp [ieeeFinite, hq, JF.valid]
+  obtain ⟨after, h, hl, hb, _⟩ := baseline_effect_success score ieeeFinite ieeeOne
+    d start scored scored scored value value true hs hf ⟨rfl, rfl⟩
   exact ⟨after, h, hl, hb⟩
 
 def baseline_nonfinite : Prop :=
-  ∀ (R W T E : Type) (zero : LossEffect (BaselineWorld R SignedFloat W) T)
-    (create : T → Nat → LossEffect (BaselineWorld R SignedFloat W) E)
-    (eval : E → Nat → LossEffect (BaselineWorld R SignedFloat W) SignedFloat)
-    (d : Nat) (start s₁ s₂ s₃ : BaselineWorld R SignedFloat W)
-    (t : T) (e : E) (value : SignedFloat),
+  ∀ (R W : Type) (score : LossEffect (BaselineWorld R SignedFloat W) SignedFloat)
+    (d : Nat) (start scored : BaselineWorld R SignedFloat W) (value : SignedFloat),
     (value.value = .nan ∨ value.value = .posInf ∨ value.value = .negInf) →
-    zero start = (.ok t, s₁) →
-    create t d s₁ = (.ok e, s₂) →
-    eval e d s₂ = (.ok value, s₃) →
-    ∃ after, updateIEEEBaseline (.numeric zero) create eval d start =
+    score start = (.ok value, scored) →
+    ∃ after, updateIEEEBaseline score d start =
           (.ok (), after) ∧ (after.1 d).loss = .ordinary (.fin 1) ∧
           (after.1 d).enabled = false
 
 theorem baseline_nonfinite_holds : baseline_nonfinite := by
-  intro R W T E zero create eval d start s₁ s₂ s₃ t e value hv hi hc he
-  have hf : ieeeFinite value s₃ = (.ok false, s₃) := by
+  intro R W score d start scored value hv hs
+  have hf : ieeeFinite value scored = (.ok false, scored) := by
     rcases hv with h | h | h <;> simp [ieeeFinite, h, JF.valid]
-  obtain ⟨after, h, hl, hb, _⟩ := baseline_effect_success zero create eval ieeeFinite ieeeOne
-    d start s₁ s₂ s₃ s₃ s₃ t e value (.ordinary (.fin 1)) false hi hc he hf rfl
+  obtain ⟨after, h, hl, hb, _⟩ := baseline_effect_success score ieeeFinite ieeeOne
+    d start scored scored scored value (.ordinary (.fin 1)) false hs hf rfl
   exact ⟨after, h, hl, hb⟩
 
-example : SignedFloat.negativeZero.Representable .float32 ∧
-    ∃ q, SignedFloat.negativeZero.value = .fin q := ⟨rfl, 0, rfl⟩
+private def baselineWorldExample : BaselineWorld Unit SignedFloat Unit :=
+  (fun _ => ⟨(), .ordinary (.fin 1), true⟩, ())
 
-example : SignedFloat.value (.ordinary .nan) = .nan := rfl
+example :
+    let score : LossEffect (BaselineWorld Unit SignedFloat Unit) SignedFloat :=
+      fun s => (.ok .negativeZero, s)
+    SignedFloat.negativeZero.Representable .float32 ∧
+    (∃ q, SignedFloat.negativeZero.value = .fin q) ∧
+    score baselineWorldExample = (.ok .negativeZero, baselineWorldExample) :=
+  ⟨rfl, ⟨0, rfl⟩, rfl⟩
+
+example :
+    let score : LossEffect (BaselineWorld Unit SignedFloat Unit) SignedFloat :=
+      fun s => (.ok (.ordinary .nan), s)
+    SignedFloat.value (.ordinary .nan) = .nan ∧
+    score baselineWorldExample = (.ok (.ordinary .nan), baselineWorldExample) :=
+  ⟨rfl, rfl⟩
 
 /-- Dispatch never reports completion for an absent prediction. -/
 def dispatch_missing : Prop :=
@@ -961,31 +968,35 @@ private structure DatasetConstFields (T : Type) where
   average : Option T
 
 def baseline_frame : Prop :=
-  ∀ (T L W E : Type)
-    (initial : InitValueMethod (BaselineWorld (DatasetConstFields T) L W) T)
-    (create : T → Nat → LossEffect (BaselineWorld (DatasetConstFields T) L W) E)
-    (eval : E → Nat → LossEffect (BaselineWorld (DatasetConstFields T) L W) L)
+  ∀ (T L W : Type)
+    (score : LossEffect (BaselineWorld (DatasetConstFields T) L W) L)
     (finite : L → LossEffect (BaselineWorld (DatasetConstFields T) L W) Bool)
     (one : LossEffect (BaselineWorld (DatasetConstFields T) L W) L)
-    (d : Nat) (start s₁ s₂ s₃ checked ready : BaselineWorld (DatasetConstFields T) L W)
-    (initialValue : T) (e : E) (raw stored : L) (enabled : Bool),
-    initValue initial start = (.ok initialValue, s₁) →
-    create initialValue d s₁ = (.ok e, s₂) →
-    eval e d s₂ = (.ok raw, s₃) →
-    finite raw s₃ = (.ok enabled, checked) →
+    (d : Nat) (start scored checked ready : BaselineWorld (DatasetConstFields T) L W)
+    (raw stored : L) (enabled : Bool),
+    score start = (.ok raw, scored) →
+    finite raw scored = (.ok enabled, checked) →
     (if enabled then stored = raw ∧ ready = checked else one checked = (.ok stored, ready)) →
-    ∃ after, updateBaselineFields (initValue initial) create eval finite one
+    ∃ after, updateBaselineFields score finite one
       storeBaseline storeBaselineEnabled d start = (.ok (), after) ∧
       (after.1 d).references = (ready.1 d).references ∧ after.2 = ready.2 ∧
       ∀ a, a ≠ d → after.1 a = ready.1 a
 
 theorem baseline_frame_holds : baseline_frame := by
-  intro T L W E initial create eval finite one d start s₁ s₂ s₃ checked ready t e raw stored enabled
-    hi hc he hf ho
+  intro T L W score finite one d start scored checked ready raw stored enabled hs hf ho
   obtain ⟨after, h, _, _, refs, other, world⟩ :=
-    baseline_effect_success (initValue initial) create eval finite one d start
-      s₁ s₂ s₃ checked ready t e raw stored enabled hi hc he hf ho
+    baseline_effect_success score finite one d start scored checked ready raw stored enabled hs hf ho
   exact ⟨after, h, refs d, world, other⟩
+
+example :
+    let s : BaselineWorld (DatasetConstFields Nat) Nat Unit :=
+      (fun _ => ⟨⟨1, some 2, none, some 3⟩, 1, true⟩, ())
+    let score : LossEffect (BaselineWorld (DatasetConstFields Nat) Nat Unit) Nat :=
+      fun w => (.ok 3, w)
+    let finite : Nat → LossEffect (BaselineWorld (DatasetConstFields Nat) Nat Unit) Bool :=
+      fun _ w => (.ok true, w)
+    score s = (.ok 3, s) ∧ finite 3 s = (.ok true, s) ∧ (3 = 3 ∧ s = s) :=
+  ⟨rfl, rfl, rfl, rfl⟩
 
 def member_tree : Prop :=
   ∀ (t : Tree JF) (metadata : Nat) (cachedComplexity : Int),

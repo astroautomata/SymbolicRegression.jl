@@ -30,7 +30,7 @@ abstract type Dataset{T<:DATA_TYPE,L<:LOSS_TYPE} end
 - `extra::NamedTuple`: Extra information to pass to a custom evaluation
     function. Since this is an arbitrary named tuple, you could pass
     any sort of dataset you wish to here.
-- `avg_y`: The average value of `y` (weighted, if `weights` are passed).
+- `avg_y`: The average of `y` (weighted, if `weights` are passed), if `T` can represent it.
 - `use_baseline`: Whether to use a baseline loss. This will be set to `false`
     if the baseline loss is calculated to be `Inf`.
 - `baseline_loss`: The loss of a constant function which predicts the average
@@ -180,7 +180,7 @@ function Dataset(
         display_variable_names, ["x$(subscriptify(i))" for i in 1:nfeatures]
     )
     y_variable_name = @something(y_variable_name, ("y" ∉ variable_names) ? "y" : "target")
-    avg_y = if y === nothing || !(eltype(y) isa Number)
+    avg_y = if y === nothing || !(T <: Number && one(T) / 1 isa T && eltype(y) <: T)
         nothing
     else
         if weights !== nothing

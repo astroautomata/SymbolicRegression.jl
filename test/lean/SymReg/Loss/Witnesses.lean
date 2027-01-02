@@ -33,13 +33,42 @@ def squaredOptions : Options :=
     run := fun e columns context =>
       (deEvaluation e columns).map (fun reply => (reply, context)) }
 
-/-- The numeric Dataset constructor's average branch is unreachable because
-`eltype(y) isa Number` is false: eltype returns a type object, not a numeric value
-(`src/Dataset.jl:183-191`). The other constructor fields here are its loss projections. -/
+-- Source: src/Dataset.jl:183-191
+/-
+    avg_y = if y === nothing || !(T <: Number && one(T) / 1 isa T && eltype(y) <: T)
+        nothing
+    else
+        if weights !== nothing
+            sum(y .* weights) / sum(weights)
+        else
+            sum(y) / n
+        end
+    end
+-/
+def datasetTargetAverage (n : Nat) (targets weights : Option (List JF))
+    (representsMean targetSubtype : Bool) : Except String (Option JF) :=
+  match targets with
+  | none => .ok none
+  | some y =>
+    if representsMean && targetSubtype then
+      match weights with
+      | none => .ok (some (sumF y / .fin (n : Rat)))
+      | some w =>
+        let products : Except String (List JF) :=
+          if y.length = w.length then .ok (List.zipWith JF.mul y w)
+          else if hy : y.length = 1 then .ok (w.map (JF.mul (y[0]'(by omega))))
+          else if hw : w.length = 1 then .ok (y.map (fun yi => JF.mul yi (w[0]'(by omega))))
+          else .error s!"arrays could not be broadcast to a common size: y has length {y.length} and weights has length {w.length}"
+        products.map fun values => some (sumF values / sumF w)
+    else .ok none
+
+/-- Loss fields of the numeric Dataset constructor, including the target average
+and broadcast shape error (`src/Dataset.jl:183-191,226-252`). -/
 def numericDataset (columns : List (List JF)) (y : Option (List JF))
-    (weights : Option (List JF) := none) : Dataset :=
-  ⟨{ columns := columns, y := y, weights := weights, avgY := none,
-     useBaseline := true, baselineLoss := .fin 1 }, none⟩
+    (weights : Option (List JF) := none) : Except String Dataset :=
+  (datasetTargetAverage columns.length y weights true true).map fun avg =>
+    ⟨{ columns := columns, y := y, weights := weights, avgY := avg,
+       useBaseline := true, baselineLoss := .fin 1 }, none⟩
 
 /-- The documented numeric sample mean, weighted when weights are present
 (`src/Dataset.jl:33,36-38,186-189`). This is a specification, not the constructor. -/
@@ -47,9 +76,6 @@ def targetAverage (y : List JF) (weights : Option (List JF)) : JF :=
   match weights with
   | none => sumF y / .fin (y.length : Rat)
   | some w => sumF (List.zipWith JF.mul y w) / sumF w
-
-/-- A nonempty, one-feature numeric dataset used to witness reasonable preconditions. -/
-def witnessDataset : Dataset := numericDataset [[.fin 1], [.fin 2]] (some [.fin 2, .fin 4])
 
 def witnessExpr : Expr := .expression (.const (.fin 0)) 0
 

@@ -58,7 +58,7 @@ def entries : List Entry := [
     statement := "A successfully checked weighted dataset should have one weight per sample, as the shape diagnostic describes.",
     preconditions := "Ordinary numeric data, supervised loss, constructor succeeds.",
     status := .refuted, prop := ``datasetWeightsShape, thm := some ``datasetWeightsShape_refuted,
-    notes := "Dataset(reshape([1.,2.,3.],1,:),zeros(3);weights=[1.]) is accepted by test_dataset_configuration, despite n=3 and one weight. The validator omits the weights shape check." },
+    notes := "A singleton weight broadcasts across the targets when Dataset computes the mean, and the validator omits the weight shape check. Incompatible nonsingleton weight lengths fail during construction." },
   pe "cfg-deterministic-serial" cfg ["test_option_configuration"]
     "Deterministic mode rejects both nonserial execution modes before warnings, anonymity checks or operator calls, regardless of their outcomes."
     "Execution mode is not serial; witness in Configure.lean." ``deterministicSerial ``deterministicSerial_holds,
