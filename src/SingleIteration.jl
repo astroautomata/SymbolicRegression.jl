@@ -8,6 +8,7 @@ using ..CoreModule:
     MaybeTrace,
     create_expression,
     batch,
+    dataset_fraction,
     get_batch_size,
     batching_required,
     on_cycle_start!,
@@ -37,12 +38,24 @@ function s_r_cycle(
     best_examples_seen = HallOfFame(options, dataset)
     num_evals = 0.0
 
-    batched_dataset = if batching_required(options, dataset)
+    uses_batch = batching_required(options, dataset)
+    batched_dataset = if uses_batch
         batch(dataset, get_batch_size(options, dataset.n))
     else
         dataset
     end
     eval_context = create_eval_context(batched_dataset, options, curmaxsize)
+
+    if uses_batch && ncycles > 0
+        for i in 1:(pop.n)
+            member = pop.members[i]
+            cost, loss = eval_cost(batched_dataset, member, options; eval_context)
+            # Map NaN batch scores to Inf so they cannot win tournaments or HallOfFame.
+            member.cost = isnan(cost) ? L(Inf) : cost
+            member.loss = isnan(loss) ? L(Inf) : loss
+        end
+        num_evals += pop.n * dataset_fraction(batched_dataset)
+    end
 
     for cycle_idx in 1:ncycles
         _on_cycle_start!(plugin_states, cycle_idx, ncycles, options)

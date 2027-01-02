@@ -142,11 +142,9 @@ structure BS (E : Type) where
   complexity : E → Int
   constraints : E → Int → Bool
   evalCost : E → JF × JF
-  subDataset : Bool
-  freshParentCost : JF
   frac : JF
 
-/-- The improvement gate of `src/Mutate.jl:866-870` (`1e-10` is modelled by `1/10^10`). -/
+/-- The improvement gate of `src/Mutate.jl:855-859` (`1e-10` is modelled by `1/10^10`). -/
 def improvedGate (gate after : JF) : Bool :=
   match gate with
   | .fin g =>
@@ -187,8 +185,7 @@ def bsLoop {E : Type} (b : BS E) (parentCost : JF) :
           else
             let (ac, al) := b.evalCost t'
             let ev := weightAdd ev b.frac
-            let (gate, ev) := if b.subDataset then (b.freshParentCost, weightAdd ev b.frac) else (parentCost, ev)
-            if improvedGate gate ac then
+            if improvedGate parentCost ac then
               ({ out := .child t' ac al, evals := ev, imm := true }, rng)
             else bsLoop b parentCost n (b.splice t' node orig) (some sn) ev rng
 

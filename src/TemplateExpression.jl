@@ -509,6 +509,7 @@ end
 function CO.extract_optimizable_gradient(
     grad, e::TemplateExpression, _refs::TemplateOptimizableRefs
 )
+    grad isa TemplateExpression && return first(DE.get_scalar_constants(grad))
     return DE.extract_gradient(grad, e)
 end
 Base.@kwdef struct PreallocatedTemplateExpression{A,B}
@@ -541,18 +542,6 @@ function DE.copy_into!(dest::PreallocatedTemplateExpression, src::TemplateExpres
 end
 
 function DE.get_tree(ex::TemplateExpression{<:Any,<:Any,<:Any,E}) where {E}
-    raw_contents = get_contents(ex)
-    total_num_features = max(values(get_metadata(ex).structure.num_features)...)
-    example_inner_ex = first(values(raw_contents))
-    example_tree = get_contents(example_inner_ex)::AbstractExpressionNode
-
-    variable_trees = [
-        DE.constructorof(typeof(example_tree))(; feature=i) for i in 1:total_num_features
-    ]
-    variable_expressions = [
-        with_contents(inner_ex, variable_tree) for
-        (inner_ex, variable_tree) in zip(values(raw_contents), variable_trees)
-    ]
     if has_params(ex)
         throw(
             ArgumentError(
@@ -560,6 +549,17 @@ function DE.get_tree(ex::TemplateExpression{<:Any,<:Any,<:Any,E}) where {E}
             ),
         )
     end
+    raw_contents = get_contents(ex)
+    total_num_features = sum(values(get_metadata(ex).structure.num_features))
+    example_inner_ex = first(values(raw_contents))
+    example_tree = get_contents(example_inner_ex)::AbstractExpressionNode
+
+    variable_trees = [
+        DE.constructorof(typeof(example_tree))(; feature=i) for i in 1:total_num_features
+    ]
+    variable_expressions = [
+        with_contents(example_inner_ex, variable_tree) for variable_tree in variable_trees
+    ]
 
     return DE.get_tree(
         combine(get_metadata(ex).structure, raw_contents, variable_expressions)
@@ -1383,40 +1383,45 @@ parse_expression((; f="#1", p=[2.0, 3.0]); expression_spec=spec, operators)
             end,
         )
     end
-    inner_expressions = NamedTuple{function_keys}(
-        map(function_keys) do key
-            expr_str = getproperty(ex, key)
-            expr_str isa AbstractString || throw(
-                ArgumentError(
-                    "Expected template expression `$key` to be a string, got $(typeof(expr_str))",
-                ),
-            )
-            max_var_index = 0
-            for m in eachmatch(r"#(\d+)", expr_str)
-                capture = m.captures[1]
-                if capture !== nothing
-                    var_idx = parse(Int, capture)
-                    max_var_index = max(max_var_index, var_idx)
-                end
+    parsed_trees = map(function_keys) do key
+        expr_str = getproperty(ex, key)
+        expr_str isa AbstractString || throw(
+            ArgumentError(
+                "Expected template expression `$key` to be a string, got $(typeof(expr_str))",
+            ),
+        )
+        max_var_index = 0
+        for m in eachmatch(r"#(\d+)", expr_str)
+            capture = m.captures[1]
+            if capture !== nothing
+                var_idx = parse(Int, capture)
+                max_var_index = max(max_var_index, var_idx)
             end
+        end
 
-            placeholder_variable_names = ["__arg_$i" for i in 1:max_var_index]
-            expr_str = replace(expr_str, r"#(\d+)" => s"__arg_\1")
+        placeholder_variable_names = ["__arg_$i" for i in 1:max_var_index]
+        expr_str = replace(expr_str, r"#(\d+)" => s"__arg_\1")
 
-            parsed_expr = DE.parse_expression(
-                expr_str;
-                operators,
-                binary_operators,
-                unary_operators,
-                variable_names=placeholder_variable_names,
-                expression_type=DE.Expression,
-                node_type=resolved_node_type,
-                eval_module,
-                kws...,
+        DE.parse_expression(
+            expr_str;
+            operators,
+            binary_operators,
+            unary_operators,
+            variable_names=placeholder_variable_names,
+            expression_type=DE.Expression,
+            node_type=resolved_node_type,
+            eval_module,
+            kws...,
+        ).tree
+    end
+    common_type = promote_type(map(eltype, parsed_trees)...)
+    inner_expressions = NamedTuple{function_keys}(
+        map(parsed_trees) do tree
+            converted_tree = convert(
+                DE.with_type_parameters(typeof(tree), common_type), tree
             )
-
             DE.constructorof(inner_expression_type)(
-                parsed_expr.tree;
+                converted_tree;
                 operators,
                 variable_names=nothing,
                 eval_context_kws...,

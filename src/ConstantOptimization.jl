@@ -135,6 +135,7 @@ function extract_optimizable_gradient(grad, ex, refs)
     return extract_gradient_for_optimization(grad, ex)
 end
 function extract_optimizable_gradient(grad, ex::Expression, refs)
+    grad isa Expression && return first(get_scalar_constants(grad))
     return extract_gradient(grad, ex)
 end
 
@@ -148,6 +149,8 @@ end
     x0, refs = get_optimizable_parameters(member.tree, options)
     nconst = length(x0)
     nconst == 0 && return (member, 0.0)
+    opt_options =
+        options.autodiff_backend === nothing ? options : specialized_options(options)
     if nconst == 1 && !(T <: Complex)
         algorithm = Optim.Newton(; linesearch=LineSearches.BackTracking())
         return _optimize_constants(
@@ -155,7 +158,7 @@ end
             member,
             x0,
             refs,
-            specialized_options(options),
+            opt_options,
             algorithm,
             options.optimizer_options,
             rng,
@@ -166,9 +169,7 @@ end
         member,
         x0,
         refs,
-        specialized_options(options),
-        # We use specialized options here due to Enzyme being
-        # more particular about dynamic dispatch
+        opt_options,
         options.optimizer_algorithm,
         options.optimizer_options,
         rng,
@@ -271,6 +272,7 @@ struct GradEvaluator{E<:Evaluator,AD<:Union{Nothing,AbstractADType},PR,EX} <: Fu
     extra::EX
 end
 @unstable function GradEvaluator(e::Evaluator, backend)
+    backend isa AutoEnzyme && error("Please load the `Enzyme.jl` package.")
     prep = isnothing(backend) ? nothing : _cached_prep(e.ctx, backend, e.tree)
     return GradEvaluator(e, prep, backend, nothing)
 end
@@ -287,7 +289,6 @@ const CachedPrep = PerTaskCache{Dict{UInt,Any}}()
 end
 
 function (g::GradEvaluator{<:Any,AD})(_, G, x::AbstractVector) where {AD}
-    AD isa AutoEnzyme && error("Please load the `Enzyme.jl` package.")
     set_optimizable_parameters!(g.e.tree, x, g.e.refs)
     maybe_prep = isnothing(g.prep) ? () : (g.prep,)
     (val, grad) = value_and_gradient(g.e.ctx, maybe_prep..., g.backend, g.e.tree)

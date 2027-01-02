@@ -282,6 +282,7 @@ end
 
 We are eager to welcome new contributors!
 If you have an idea for a new feature, don't hesitate to share it on the [issues](https://github.com/astroautomata/SymbolicRegression.jl/issues) page or [forums](https://github.com/astroautomata/PySR/discussions).
+See the [contributing guide](https://github.com/astroautomata/SymbolicRegression.jl/blob/master/CONTRIBUTING.md) for development setup, code style, testing, and Lean model conventions.
 
 <!-- ALL-CONTRIBUTORS-LIST:START - Do not remove or modify this section -->
 <!-- prettier-ignore-start -->

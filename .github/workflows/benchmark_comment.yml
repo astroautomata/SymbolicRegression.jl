@@ -1,0 +1,14 @@
+name: Benchmark comment
+on:
+  workflow_run:
+    workflows: ["Benchmark a pull request"] # must match the name of the benchmark workflow
+    types: [completed]
+permissions:
+  actions: read
+  pull-requests: write
+
+jobs:
+  comment:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: MilesCranmer/AirspeedVelocity.jl/comment@action-v1

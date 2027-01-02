@@ -76,7 +76,7 @@ theorem bsLoop_success (b : BS E) (pc : JF) : ∀ (n : Nat) (t : E) (setup : Opt
     ∃ t' c l, (bsLoop b pc n t setup ev rng).1.out = .child t' c l ∧
       (bsLoop b pc n t setup ev rng).1.success = true ∧
       b.constraints t' (b.complexity t') = true ∧ b.evalCost t' = (c, l) ∧
-      improvedGate (if b.subDataset then b.freshParentCost else pc) c = true := by
+      improvedGate pc c = true := by
   intro n
   induction n with
   | zero => intro t setup ev rng h; simp [bsLoop] at h
@@ -105,12 +105,11 @@ end
 
 /-- A backsolve result that returns immediately carries a newly made child whose tree
 passed `check_constraints` with its own complexity, whose cost and loss are `eval_cost` of
-that tree, and whose cost passed the improvement gate against the parent's cost (re-evaluated
-on the batch for a `SubDataset`). -/
+that tree, and whose cost passed the improvement gate against the parent's cached cost. -/
 def backsolve_success : Prop := ∀ (E : Type) (b : BS E) (pm : Member E) (t : E) (rng : RNG)
   (r : HRes E) (rng' : RNG), backsolveH b pm t rng = (r, rng') → r.imm = true →
   ∃ t' c l, r.out = .child t' c l ∧ r.success = true ∧ b.constraints t' (b.complexity t') = true ∧
-    b.evalCost t' = (c, l) ∧ improvedGate (if b.subDataset then b.freshParentCost else pm.cost) c = true
+    b.evalCost t' = (c, l) ∧ improvedGate pm.cost c = true
 
 theorem backsolve_success_holds : backsolve_success := by
   intro E b pm t rng r rng' h hi

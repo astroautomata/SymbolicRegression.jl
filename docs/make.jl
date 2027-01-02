@@ -241,6 +241,25 @@ DocMeta.setdocmeta!(
     recursive=true,
 )
 
+# DocumenterVitepress lowercases one-word anchors in `@contents` links, but heading ids keep
+# their case.
+DocumenterVitepress.vitepress_anchor(anchor::String) = "#" * lstrip(anchor, '#')
+
+# LossFunctions.jl docstrings refer to other docstrings without backticks, as in
+# `[L1HingeLoss](@ref)`, which Documenter only looks up among headings.
+abstract type UnquotedDocs <: Documenter.XRefResolvers.XRefResolverPipeline end
+Documenter.Selectors.order(::Type{UnquotedDocs}) = 4.0
+function Documenter.Selectors.matcher(
+    ::Type{UnquotedDocs}, node, slug, meta, page, doc, errors
+)
+    return Documenter.xref_unresolved(node)
+end
+function Documenter.Selectors.runner(
+    ::Type{UnquotedDocs}, node, slug, meta, page, doc, errors
+)
+    return Documenter.docsxref(node, slug, meta, page, doc, errors)
+end
+
 makedocs(;
     sitename="SymbolicRegression.jl",
     authors="Miles Cranmer",
