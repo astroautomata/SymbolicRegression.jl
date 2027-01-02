@@ -1,5 +1,20 @@
 # Changelog
 
+## [2.9.0](https://github.com/astroautomata/SymbolicRegression.jl/compare/v2.8.0...v2.9.0) (2027-01-02)
+
+
+### Bug Fixes
+
+* correct Enzyme support ([#816](https://github.com/astroautomata/SymbolicRegression.jl/issues/816)) ([b01f751](https://github.com/astroautomata/SymbolicRegression.jl/commit/b01f751501951bc59c5b4336421af26e692ab49b))
+* pareto_volume increase whenever the Pareto front improves ([#819](https://github.com/astroautomata/SymbolicRegression.jl/issues/819)) ([9b1ec50](https://github.com/astroautomata/SymbolicRegression.jl/commit/9b1ec5064175d11f083ad1f95bcb9f4925eb2c31))
+* parsing mixed component types in template expressions ([#798](https://github.com/astroautomata/SymbolicRegression.jl/issues/798)) ([7eee7f8](https://github.com/astroautomata/SymbolicRegression.jl/commit/7eee7f863b2e9d4af5a70bde1465adc4af04ebbf))
+* reject NaN costs and allow replacing NaN incumbents ([#795](https://github.com/astroautomata/SymbolicRegression.jl/issues/795)) ([23ab95f](https://github.com/astroautomata/SymbolicRegression.jl/commit/23ab95f299313a8bd51b9622630fc548e54a96d9))
+
+
+### Dependencies
+
+* require PythonCall 0.9.38 ([#824](https://github.com/astroautomata/SymbolicRegression.jl/issues/824)) ([5476d50](https://github.com/astroautomata/SymbolicRegression.jl/commit/5476d50ac56ba84d7b0e833bf8da7681452d6e70))
+
 ## [2.8.0](https://github.com/astroautomata/SymbolicRegression.jl/compare/v2.7.2...v2.8.0) (2026-12-20)
 
 
