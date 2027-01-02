@@ -175,6 +175,15 @@ theorem weightedResolution_holds : weightedResolution := by
     by_cases h : x = y <;>
       simp [resolveWeighted, convertEntries, h, Bind.bind, Except.bind, Pure.pure, Except.pure]
 
+/-- After earlier aliases, either value of `bumper` only runs its deprecation warning. -/
+theorem bumperIgnored (s : Services) (a : Args) (b : Bool) :
+    let base := { a with stateAliases := [], npop := none, npopulations := none, bumper := none }
+    construct s { base with bumper := some b } =
+      (do s.depwarn "bumper"; construct s base) := by
+  dsimp only
+  unfold construct constructParts
+  cases h : s.depwarn "bumper" <;> rfl
+
 def constructorFields : Prop := ∀ (s : Services) (a : Args) result,
   construct s a = .ok result →
   result.maxdepth = a.maxdepth.getD result.defaults.maxsize ∧
@@ -182,7 +191,6 @@ def constructorFields : Prop := ∀ (s : Services) (a : Args) result,
   result.dimensionPenalty = a.dimensionPenalty.map (SymReg.Loss.LossPrecision.round .float64) ∧
   result.dimensionless = a.dimensionless ∧
   result.turbo.value = a.turbo ∧
-  result.bumper.value = a.bumper ∧
   result.migration = a.migration ∧
   result.hofMigration = a.hofMigration ∧
   result.optimizeConstants = a.optimizeConstants ∧

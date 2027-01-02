@@ -17,7 +17,7 @@ function values_at(ex)
     ]
 end
 before = values_at(ex)
-combined = SymbolicRegression.combine_operators(ex, options.operators)
+combined = SymbolicRegression.combine_operators!(ex, options.operators)
 after = values_at(combined)
 println(
     "template f=g=(x1+1)+2 at x1=3: before=",

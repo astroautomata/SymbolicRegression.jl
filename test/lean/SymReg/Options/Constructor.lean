@@ -217,6 +217,7 @@ structure Args where
   populationSize : Option Int := none
   npop : Option Int := none
   npopulations : Option Int := none
+  bumper : Option Bool := none
   cycles : Option Int := none
   parsimony : Option JF := none
   warmup : Option JF := none
@@ -289,7 +290,6 @@ structure Args where
   dimensionPenalty : Option JF := none
   dimensionless : Bool := false
   turbo : Bool := false
-  bumper : Bool := false
   migration : Bool := true
   hofMigration : Bool := true
   optimizeConstants : Bool := true
@@ -584,7 +584,6 @@ structure Result extends Parts where
   dimensionPenalty : Option JF
   dimensionless : Bool
   turbo : ValField (Bool)
-  bumper : ValField (Bool)
   migration : Bool
   hofMigration : Bool
   optimizeConstants : Bool
@@ -621,7 +620,6 @@ def assemble (a : Args) (parts : Parts) : Result :=
     dimensionPenalty := a.dimensionPenalty.map (SymReg.Loss.LossPrecision.round .float64),
     dimensionless := a.dimensionless,
     turbo := ⟨a.turbo⟩,
-    bumper := ⟨a.bumper⟩,
     migration := a.migration,
     hofMigration := a.hofMigration,
     optimizeConstants := a.optimizeConstants,
@@ -659,6 +657,8 @@ def constructParts (s : Services) (a : Args) : Jl Parts := do
   let normalizedState ← resolveReturnState a.returnState a.stateAliases s.depwarn
   if a.npop.isSome then s.depwarn "npop"
   if a.npopulations.isSome then s.depwarn "npopulations"
+  if a.bumper.isSome then s.depwarn "bumper"
+  let a := { a with bumper := none }
   checkFlipProbability (s.depwarn "probability_negate_constant") a.flipProbability a.negateProbability
   let optimizerAlgorithm ← match a.algorithm with
     | .existing identity => pure identity

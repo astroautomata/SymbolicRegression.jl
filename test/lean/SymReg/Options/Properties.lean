@@ -159,7 +159,7 @@ def negateConstantLegacy : Prop := ∀ (kws : Keywords) (v : Value) (warn : Jl U
   flipProbabilityInput none (some p) = some (JF.sub (.fin 1) p) ∧
   construct { depwarn := fun _ => .error e }
       { a with
-        stateAliases := [], npop := none, npopulations := none
+        stateAliases := [], npop := none, npopulations := none, bumper := none
         flipProbability := none, negateProbability := some p } = .error e ∧
   (construct {} { negateProbability := some p }).map (fun o =>
       (o.defaults.flipProbability, o.mutations.head?.map (·.1.constantParameters))) =
@@ -182,11 +182,15 @@ def flipConstantConflict : Prop := ∀ (warn : Jl Unit) (flip p : JF) (s : Servi
   construct s { a with
     stateAliases := [], npop := none, npopulations := none
     flipProbability := some flip, negateProbability := some p } =
-    .error (.argumentError flipConflictMessage)
+    (do
+      if a.bumper.isSome then s.depwarn "bumper"
+      throw (.argumentError flipConflictMessage))
 
 theorem flipConstantConflict_holds : flipConstantConflict := by
   intro warn flip p s a
-  exact ⟨rfl, rfl, rfl⟩
+  refine ⟨rfl, rfl, ?_⟩
+  unfold construct constructParts
+  cases h : a.bumper.isSome <;> cases hw : s.depwarn "bumper" <;> rfl
 
 def weightCreation : Prop := ∀ (w : SymReg.MutateGen.MutationWeights) kws (keywords : Keywords) identity (e : JlError),
   createMutationWeights (.existing identity w) = .ok ⟨some identity,w⟩ ∧

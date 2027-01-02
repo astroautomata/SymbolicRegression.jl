@@ -55,7 +55,7 @@ def optionFieldNames : List String :=
   ["operators", "op_constraints", "nested_constraints", "complexity_mapping",
    "tournament_selection_n", "tournament_selection_p", "parsimony",
    "dimensional_constraint_penalty", "dimensionless_constants_only", "maxsize", "maxdepth",
-   "turbo", "bumper", "migration", "hof_migration", "should_simplify", "should_optimize_constants",
+   "turbo", "migration", "hof_migration", "should_simplify", "should_optimize_constants",
    "output_directory", "populations", "perturbation_factor", "batching", "batch_size",
    "mutations", "crossovers", "crossover_probability", "warmup_maxsize_by", "use_frequency",
    "use_frequency_in_tournament", "adaptive_parsimony_scaling", "population_size",

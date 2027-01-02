@@ -4,7 +4,7 @@ priority: "P1"
 kind: "wrong-result"
 area: "Constraints and simplification"
 files: ["src/TemplateExpression.jl"]
-functions: ["combine_operators"]
+functions: ["combine_operators!"]
 summary: |-
   One simplification changes shared inner state before the next inner is processed, changing the returned template's value.
 likelihood: |-
@@ -25,7 +25,7 @@ reproducer: |
   values_at(ex) = [first(eval_tree_array(get_tree(e), X, options.operators))[1]
                    for e in values(get_contents(ex))]
   before = values_at(ex)
-  combined = SymbolicRegression.combine_operators(ex, options.operators)
+  combined = SymbolicRegression.combine_operators!(ex, options.operators)
   after = values_at(combined)
   println("template f=g=(x1+1)+2 at x1=3: before=", before, ", after=", after,
           "; f+g: ", sum(before), " -> ", sum(after))
@@ -44,7 +44,7 @@ expected: |-
 promised_by: |-
   Algebraic combination must preserve the evaluated expression.
 cause: |-
-  src/TemplateExpression.jl:1047-1067: One simplification changes shared inner state before the next inner is processed, changing the returned template's value.
+  src/TemplateExpression.jl:1049-1058: One simplification changes shared inner state before the next inner is processed, changing the returned template's value.
 possible_fix: "Separate storage before applying a mutating rewrite to an aliased tree."
 duplicates:
   issues: []

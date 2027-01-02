@@ -3,8 +3,8 @@ import SymReg.Templates.Structure
 
 /-!
 Scalar constants of template and composable expressions:
-`get_scalar_constants`/`set_scalar_constants!` (`src/TemplateExpression.jl:440-484`),
-`get_optimizable_parameters`/`set_optimizable_parameters!` (lines 486-508), and the composable
+`get_scalar_constants`/`set_scalar_constants!` (`src/TemplateExpression.jl:438-491`),
+`get_optimizable_parameters`/`set_optimizable_parameters!` (lines 493-515), and the composable
 forwards (`src/ComposableExpression.jl:103-108,131-136`). Inner trees use DE's node getter and
 setter (`DynExpr.NodeUtils.getScalarConstants`, `setScalarConstants`) on one shared node heap;
 parameter vectors use DE's scalar `pack`/`unpack` (`DynExpr.NodeUtils.packScalar`, `unpackScalar`).
@@ -16,11 +16,19 @@ open DynExpr DynExpr.NodeUtils
 structure ParameterCodec (V S : Type) where
   width : V → Nat
   pack : List (Option S) → Nat → V → Jl (Nat × List (Option S))
+  /-- Packing writes into the fixed-size buffer allocated by `_pack_parameters`. -/
+  pack_length : ∀ buf i v j out, pack buf i v = .ok (j, out) → out.length = buf.length
   unpack : List S → Nat → V → Jl (Nat × V)
 
 def scalarParameterCodec (T : Type) : ParameterCodec T T where
   width := fun _ => 1
   pack := fun buf i v => packScalar buf i (some v)
+  pack_length := by
+    intro buf i v j out h
+    unfold packScalar at h
+    split at h
+    · cases h; simp
+    · cases h
   unpack := fun buf i _ => unpackScalar buf i
 
 /-- Parameter keys carry backing array addresses. Two keys can name the same array. -/
@@ -32,7 +40,7 @@ structure TConst (T : Type) (V : Type := T) where
   hasParams : Bool
   codec : ParameterCodec V T
 
-/-- `(; n=length(first(c_ref)), ref=last(c_ref))`, `src/TemplateExpression.jl:465`. -/
+/-- `(; n=length(first(c_ref)), ref=last(c_ref))`, `src/TemplateExpression.jl:463`. -/
 structure TRefs where
   n : Nat
   ref : List Addr
@@ -44,7 +52,7 @@ inductive Res (S α : Type) (E : Type := JlError) where
   | ok (a : α) (s : S)
   | err (e : E) (s : S)
 
--- Source: src/TemplateExpression.jl:440-447
+-- Source: src/TemplateExpression.jl:438-445
 /-
 function _pack_parameters(p::ParamVector{T}) where {T}
     buffer = Vector{DE.get_number_type(T)}(undef, DE.count_scalar_constants(p))
@@ -62,7 +70,12 @@ def packParam {T V : Type} (codec : ParameterCodec V T) (p : List V) : Jl (List 
     | some v => .ok v
     | none => .error .undefRefError
 
--- Source: src/TemplateExpression.jl:454-467
+def packAt {T V : Type} (x : TConst T V) (a : Nat) : Jl (List T) :=
+  match x.params a with
+  | none => .error .undefRefError
+  | some p => packParam x.codec p
+
+-- Source: src/TemplateExpression.jl:452-465
 /-
 function DE.get_scalar_constants(e::TemplateExpression)
     # Get constants for each inner expression
@@ -81,13 +94,10 @@ end
 -/
 def templateGet {T V : Type} (fuel : Nat) (x : TConst T V) : Jl (List T × List TRefs) := do
   let cr ← x.roots.mapM (getScalarConstants x.g false fuel)
-  let chunks ← if x.hasParams then x.paramRefs.mapM (fun a =>
-      match x.params a with
-      | none => .error .undefRefError
-      | some p => packParam x.codec p) else pure []
+  let chunks ← if x.hasParams then x.paramRefs.mapM (packAt x) else pure []
   pure ((cr.map Prod.fst).flatten ++ chunks.flatten, cr.map fun p => ⟨p.1.length, p.2⟩)
 
-/-- One-based `constants[i:(i + n - 1)]` (`src/TemplateExpression.jl:473`); an empty range is
+/-- One-based `constants[i:(i + n - 1)]` (`src/TemplateExpression.jl:480`); an empty range is
 always in bounds. -/
 def slice {T : Type} (c : List T) (i n : Nat) : Jl (List T) :=
   if n = 0 then .ok []
@@ -95,7 +105,7 @@ def slice {T : Type} (c : List T) (i n : Nat) : Jl (List T) :=
   else .error .boundsError
 
 /-- The `foreach` over `zip(values(get_contents(e)), refs)` with the cursor,
-`src/TemplateExpression.jl:469-476`; each inner forwards to the node setter
+`src/TemplateExpression.jl:476-483`; each inner forwards to the node setter
 (`src/ComposableExpression.jl:106-108`). -/
 def setInners {T : Type} (c : List T) : List Addr → List TRefs → Nat → Graph T → Res (Graph T) Nat
   | _ :: rs, r :: refs, i, g =>
@@ -107,7 +117,7 @@ def setInners {T : Type} (c : List T) : List Addr → List TRefs → Nat → Gra
       | .ok g' => setInners c rs refs (i + r.n) g'
   | _, _, i, g => .ok i g
 
--- Source: src/TemplateExpression.jl:448-453
+-- Source: src/TemplateExpression.jl:446-451
 /-
 function _unpack_parameters!(p::ParamVector, constants, idx::Int)
     for i in eachindex(p._data)
@@ -124,7 +134,7 @@ def unpackVec {T V : Type} (codec : ParameterCodec V T) (c : List T) :
     | .error e => .err e (done ++ v :: rest)
     | .ok (idx', w) => unpackVec codec c (done ++ [w]) rest idx'
 
--- Source: src/TemplateExpression.jl:477-482
+-- Source: src/TemplateExpression.jl:484-489
 def unpackAll {T V : Type} (codec : ParameterCodec V T) (c : List T) :
     List Nat → (Nat → Option (List V)) → Nat → Res (Nat → Option (List V)) Nat
   | [], arrays, idx => .ok idx arrays
@@ -137,9 +147,29 @@ def unpackAll {T V : Type} (codec : ParameterCodec V T) (c : List T) :
       | .ok idx' p' =>
         unpackAll codec c rest (fun b => if b = a then some p' else arrays b) idx'
 
--- Source: src/TemplateExpression.jl:468-484
+def countAt {T V : Type} (x : TConst T V) (a : Nat) : Jl Nat :=
+  match x.params a with
+  | none => .error .undefRefError
+  | some p => .ok (p.map x.codec.width).sum
+
+/-- Count parameter scalars without packing or modifying any array. -/
+def parameterCount {T V : Type} (x : TConst T V) : Jl Nat := do
+  if !x.hasParams then return 0
+  let counts ← x.paramRefs.mapM (countAt x)
+  return counts.sum
+
+-- Source: src/TemplateExpression.jl:466-491
 /-
 function DE.set_scalar_constants!(e::TemplateExpression, constants, refs)
+    n_constants = sum(r -> r.n, refs)
+    if has_params(e)
+        n_constants += sum(DE.count_scalar_constants, values(get_metadata(e).parameters))
+    end
+    length(constants) == n_constants || throw(
+        DimensionMismatch(
+            "Expected $n_constants scalar constants, got $(length(constants))"
+        ),
+    )
     cursor = Ref(1)
     foreach(values(get_contents(e)), refs) do tree, r
         n = r.n
@@ -159,28 +189,34 @@ end
 -/
 def templateSet {T V : Type} (x : TConst T V) (c : List T) (refs : List TRefs) :
     Res (TConst T V) Unit :=
-  match setInners c x.roots refs 1 x.g with
-  | .err e g => .err e { x with g := g }
-  | .ok i g =>
-    if x.hasParams then
-      match unpackAll x.codec c x.paramRefs x.params i with
-      | .err e ps => .err e { x with g := g, params := ps }
-      | .ok _ ps => .ok () { x with g := g, params := ps }
-    else .ok () { x with g := g }
+  match parameterCount x with
+  | .error e => .err e x
+  | .ok n =>
+    let expected := (refs.map TRefs.n).sum + n
+    if c.length = expected then
+      match setInners c x.roots refs 1 x.g with
+      | .err e g => .err e { x with g := g }
+      | .ok i g =>
+        if x.hasParams then
+          match unpackAll x.codec c x.paramRefs x.params i with
+          | .err e ps => .err e { x with g := g, params := ps }
+          | .ok _ ps => .ok () { x with g := g, params := ps }
+        else .ok () { x with g := g }
+    else .err (.dimensionMismatch s!"Expected {expected} scalar constants, got {c.length}") x
 
-/-- `TemplateOptimizableRefs`, `src/TemplateExpression.jl:486-489`. -/
+/-- `TemplateOptimizableRefs`, `src/TemplateExpression.jl:493-496`. -/
 structure TOptRefs where
   scalarRefs : List TRefs
   length : Nat
   deriving DecidableEq, Repr
 
 /-- `get_optimizable_parameters(_context, ::TemplateExpression, _options)` and its combiner
-dispatch, `src/TemplateExpression.jl:491-498`. -/
+dispatch, `src/TemplateExpression.jl:498-505`. -/
 def optGet {T V : Type} (fuel : Nat) (x : TConst T V) : Jl (List T × TOptRefs) := do
   let (p, r) ← templateGet fuel x
   pure (p, ⟨r, p.length⟩)
 
--- Source: src/TemplateExpression.jl:499-508
+-- Source: src/TemplateExpression.jl:506-515
 /-
 function CO.set_optimizable_parameters!(
     e::TemplateExpression, parameters, refs::TemplateOptimizableRefs

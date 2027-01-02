@@ -134,13 +134,14 @@ def callNumbers (treeEval : Tree JF → JMat JF → OpEnum JF → Jl (List JF ×
   | [y] => pure y
   | _ => .error (.argumentError "Collection must contain exactly one element")
 
-/-- Zero-argument call, `src/ComposableExpression.jl:242-252`, on a `0×1` matrix with the
-default evaluation context. -/
-def callZero (treeEval : Tree JF → JMat JF → OpEnum JF → Jl (List JF × Bool))
-    (ex : Expression JF (Settings JF)) : Jl JF := do
+/-- Zero-argument call, `src/ComposableExpression.jl:247-255`, on a `0×1` matrix with the
+default evaluation context. `invalid` is the result of `_invalid_value(T)`. -/
+def callZero {T : Type} (invalid : Unit → T)
+    (treeEval : Tree T → JMat T → OpEnum T → Jl (List T × Bool))
+    (ex : Expression T (Settings T)) : Jl T := do
   let (out, complete) ← forwardEval treeEval ex ⟨0, 1, #[], rfl⟩ ex.metadata.typed none
   match out with
-  | [y] => pure (if complete then y else .nan)
+  | [y] => pure (if complete then y else invalid ())
   | _ => .error (.argumentError "Collection must contain exactly one element")
 
 mutual
@@ -299,16 +300,16 @@ theorem scalarCallAgrees_refuted : ¬ scalarCallAgrees := by
 
 /-- Zero-argument calls: a tree reading a feature fails the typed input check (`max_feature`
 exceeds the zero rows); otherwise the single value is returned when evaluation completes and
-`NaN` when it does not. -/
+`_invalid_value(T)` when it does not. -/
 def zeroArgCall : Prop :=
-  ∀ treeEval (ex : Expression JF (Settings JF)) (o : OpEnum JF),
+  ∀ (T : Type) (invalid : Unit → T) treeEval (ex : Expression T (Settings T)) (o : OpEnum T),
     ex.metadata.operators = some o → ex.metadata.typed = true →
-    (0 < maxFeature ex.tree → ∃ msg, callZero treeEval ex = .error (.assertionError msg)) ∧
+    (0 < maxFeature ex.tree → ∃ msg, callZero invalid treeEval ex = .error (.assertionError msg)) ∧
     (maxFeature ex.tree = 0 → ∀ y complete, treeEval ex.tree ⟨0, 1, #[], rfl⟩ o = .ok ([y], complete) →
-      callZero treeEval ex = .ok (if complete then y else .nan))
+      callZero invalid treeEval ex = .ok (if complete then y else invalid ()))
 
 theorem zeroArgCall_holds : zeroArgCall := by
-  intro treeEval ex o ho ht
+  intro T invalid treeEval ex o ho ht
   refine ⟨fun hpos => ⟨"max_feature(ex) <= size(X, 1)", ?_⟩, fun hz y complete he => ?_⟩
   · simp only [callZero, forwardEval, validateInput, get_operators, ho, ht, okBind, ↓reduceIte,
       Bool.not_true, Bool.false_eq_true]

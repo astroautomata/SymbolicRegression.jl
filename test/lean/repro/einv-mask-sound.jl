@@ -5,7 +5,7 @@ const EI = SR.EvaluateInverseModule
 
 # Tree x1 / x2 on the sample x1 = 1, x2 = 0, target y = 3, inverting at x1.
 # Fix2(/, 0) has approx_inverse y -> y * 0 = 0, which is finite, so the row is marked valid,
-# but substituting x1 = 0 gives 0 / 0 = NaN, not the target 3 (src/EvaluateInverse.jl:102-120).
+# but substituting x1 = 0 gives 0 / 0 = NaN, not the target 3 (src/EvaluateInverse.jl:116-134).
 opts = Options(; binary_operators=[+, *, /], mutations=[BacksolveMutation() => 1.0])
 ops = opts.operators
 x1 = Node{Float64}(; feature=1)

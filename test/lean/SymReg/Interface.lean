@@ -19,7 +19,7 @@ open DynExpr.Registry
 def entries : List Entry := [
   { id := "ide-context-policy", juliaFile := "src/InterfaceDynamicExpressions.jl",
     juliaFns := ["takes_eval_context", "eval_tree_array"],
-    statement := "Enums without context support receive no context. A context-aware enum retains the supplied context, or applies explicit turbo and bumper overrides when constructing a context."
+    statement := "Enums without context support receive no context. A context-aware enum retains the supplied context or builds one from the explicit turbo override or the option default."
     preconditions := "Resolved enum kind and Loss.Options projections; DE context model reused.",
     status := .proven, prop := ``contextPolicy, thm := some ``contextPolicy_holds },
   { id := "ide-deprecated-context", juliaFile := "src/InterfaceDynamicExpressions.jl",
@@ -71,7 +71,7 @@ def entries : List Entry := [
     notes := "Node(Float64;val=1.0) with ones(Float32,1,2) evaluates directly in DE to Float64[1,1], but SR eval_tree_array(tree,X,options) throws TypeError because lines 91,110,122 assert Vector{Float32}." },
   { id := "ide-callable-keywords", juliaFile := "src/InterfaceDynamicExpressions.jl",
     juliaFns := ["(::Union{AbstractExpression,AbstractExpressionNode})", "_grad_evaluator"],
-    statement := "Callable trees seed turbo and bumper from options; adjoint helpers seed only turbo. The backend sees the last caller value for a supplied key and otherwise the seeded value, if any."
+    statement := "Callable trees and adjoint helpers seed only turbo from options. The backend sees the last caller value for a supplied key and otherwise the seeded value, if any."
     preconditions := "Keyword values are opaque tokens."
     status := .proven, prop := ``callableForwarding, thm := some ``callableForwarding_holds },
   { id := "ide-expression-operators", juliaFile := "src/InterfaceDynamicExpressions.jl",

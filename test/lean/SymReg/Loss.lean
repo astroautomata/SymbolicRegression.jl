@@ -117,13 +117,13 @@ def entries : List Entry := [
     status := .proven, prop := ``expression_assertion, thm := some ``expression_assertion_holds },
   { id := "loss-context-bypass", juliaFile := "src/LossFunctions.jl"
     juliaFns := ["create_eval_context"]
-    statement := "Bumper or a backend without EvalContext support skips allocation and dataset access."
-    preconditions := "Bumper is enabled or the operator backend does not take a context."
+    statement := "A backend without EvalContext support skips allocation and dataset access."
+    preconditions := "The operator backend does not take a context."
     status := .proven, prop := ``context_bypass, thm := some ``context_bypass_holds },
   { id := "loss-context-storage", juliaFile := "src/LossFunctions.jl"
     juliaFns := ["create_eval_context"]
     statement := "A successful allocation has the requested slot count, selected sample length per slot, configured turbo flag and index zero; failure to select columns propagates."
-    preconditions := "Context-capable non-Bumper backend."
+    preconditions := "The operator backend takes a context."
     status := .todo, prop := ``context_storage
     notes := "Proved against an unfaithful model; needs re-proof. Model similar(X, axes(X,2)) followed by similar(array) for each slot, preserving both allocation errors, axes, slot types and the shared index Ref." },
   { id := "loss-context-reset", juliaFile := "src/LossFunctions.jl"

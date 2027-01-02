@@ -56,19 +56,16 @@ def entries : List Entry := [
     status := .todo, prop := ``templateGetSet, thm := none,
     notes := "Proved against an unfaithful model; needs re-proof using the packed layout and restoration through aliased backing arrays." },
   { id := "tmpl-set-get", juliaFile := TE, juliaFns := ["get_scalar_constants", "set_scalar_constants!"],
-    statement := "A vector at least as long as the getter's can be written, and the next getter returns its first packed-width scalars with the same refs.",
+    statement := "A vector of the getter's exact length can be written, and the next getter returns that vector with the same refs.",
     preconditions := "Distinct writable node and parameter addresses; fixed-width reversible packing.",
     status := .todo, prop := ``templateSetGet, thm := none,
     notes := "Proved against an unfaithful model; needs re-proof of address-frame and post-write re-packing." },
-  { id := "tmpl-set-short", juliaFile := TE, juliaFns := ["set_scalar_constants!"],
-    statement := "A scalar vector shorter than the actual packed width makes the setter throw; earlier writes may persist.",
-    preconditions := "Successful getter with fixed-width packing and bounds-checking unpacking as specified by the codec.",
-    status := .todo, prop := ``templateSetShort, thm := none,
-    notes := "Proved against an unfaithful model; needs re-proof of cursor growth up to the first failed slice or unpack." },
-  re "tmpl-set-mismatch-atomic" TE ["set_scalar_constants!"]
-    "A length-mismatched constants vector throws and leaves the template unchanged." "Successful getter."
-    "Lean witness: inner constant 2.0, p=[5.0,7.0], setting [1.0,2.0] writes 1.0 and p[1]=2.0 before the BoundsError. Julia: inner 2.0, 3.0, p=[5.0,7.0], setting [1.0,2.0,3.0] leaves [1.0,2.0,3.0,7.0]."
-    ``templateSetMismatchAtomic ``templateSetMismatchAtomic_refuted,
+  pe "tmpl-set-short" TE ["set_scalar_constants!"]
+    "A short scalar vector raises DimensionMismatch before any write." "Successful getter."
+    ``templateSetShort ``templateSetShort_holds,
+  pe "tmpl-set-mismatch-atomic" TE ["set_scalar_constants!"]
+    "A length-mismatched constants vector raises DimensionMismatch and leaves the template unchanged." "Successful getter."
+    ``templateSetMismatchAtomic ``templateSetMismatchAtomic_holds,
   pe "tmpl-opt-set-length" TE ["set_optimizable_parameters!", "TemplateOptimizableRefs"]
     "set_optimizable_parameters! checks the length first: a mismatched vector throws DimensionMismatch before any write." "Successful getter." ``optSetLength ``optSetLength_holds,
   { id := "tmpl-opt-roundtrip", juliaFile := TE, juliaFns := ["get_optimizable_parameters", "set_optimizable_parameters!"],
@@ -90,7 +87,7 @@ def entries : List Entry := [
     "f = -(inv(x1)): f(0.0) returns Inf (the incomplete value) while f([0.0]) returns [NaN]."
     ``scalarCallAgrees ``scalarCallAgrees_refuted,
   pe "tmpl-composable-zero-arg" CE ["(ex::AbstractComposableExpression{T})()"]
-    "Zero-argument calls fail the typed input check when a feature is read, else return the value or NaN if incomplete." "OperatorEnum operators." ``zeroArgCall ``zeroArgCall_holds,
+    "Zero-argument calls fail the typed input check when a feature is read, else return the value when complete and _invalid_value(T) when incomplete." "OperatorEnum operators." ``zeroArgCall ``zeroArgCall_holds,
   pe "tmpl-composable-arity" CE ["(ex::AbstractComposableExpression)(x::Union{ValidVector,Number}...)", "get_eval_context"]
     "A ValidVector call with fewer rows than the largest feature fails DE's input assertion before evaluation." "Valid, equal-length operands." ``arityChecks ``arityChecks_holds,
   { id := "tmpl-compose-denote", juliaFile := CE, juliaFns := ["(ex::AbstractComposableExpression)(x::AbstractComposableExpression...)"],
@@ -173,7 +170,7 @@ def entries : List Entry := [
   pe "tmpl-spec-defaults" "src/ExpressionSpec.jl" ["ExpressionSpec", "get_expression_type", "get_expression_options", "get_node_type", "TemplateExpressionSpec"]
     "ExpressionSpec selects Expression on the chosen node type with empty options. TemplateExpressionSpec selects TemplateExpression on Node and returns exactly the structure, inner expression type, inner expression options, and initializer fields." "None." ``specDefaults ``specDefaults_holds,
   pe "tmpl-composable-buffer" CE ["ComposableExpression", "get_eval_context", "_with_call_time_buffer"]
-    "The composable constructor never stores a buffer and rejects unknown keywords; template evaluation lends the call buffer to non-Bumper inners only." "None." ``composableBuffer ``composableBuffer_holds,
+    "The composable constructor never stores a buffer and rejects unknown keywords; template evaluation lends the call buffer to every inner expression, preserving its other settings." "None." ``composableBuffer ``composableBuffer_holds,
   pe "tmpl-macro-expand" "src/TemplateExpressionMacro.jl" ["@template_spec", "template_spec"]
     "@template_spec keys are the expressions in order, parameter keys the parameter names in order with num_parameters the parameters tuple, and num_features/prototype pass through." "Every parameters entry is name = size." ``macroExpand ``macroExpand_holds,
   pe "tmpl-macro-errors" "src/TemplateExpressionMacro.jl" ["template_spec"]
