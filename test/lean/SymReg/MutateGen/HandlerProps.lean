@@ -25,7 +25,7 @@ theorem tree_handlers_holds : tree_handlers := by
     | (split <;> exact ⟨_, _, rfl, rfl⟩)
 
 /-- `AddNodeMutation` appends a random operator when its first draw is below `0.5` and
-prepends one otherwise (`src/Mutate.jl:673-679`). -/
+prepends one otherwise (`src/Mutate.jl:673-678`). -/
 def add_node_choice : Prop := ∀ (E : Type) (mf : MF E) (scale : JF) (m : Member E) (t : E) (a : Nat)
   (rng : RNG),
   mutateH mf .addNode scale m t a rng =
@@ -55,7 +55,7 @@ example : (⟨fun _ => none, 0, { draws := fun _ => 0 }, [], []⟩ : St Nat).Inv
   intro o m h; cases h
 
 /-- A user mutation type without a `mutate!` method raises
-`ErrorException("Unknown mutation type: ...")` (`src/Mutate.jl:605-607`). -/
+`ErrorException("Unknown mutation type: ...")` (`src/Mutate.jl:604-606`). -/
 def unknown_mutation : Prop := ∀ (E : Type) (mf : MF E) (n : Nat) (scale : JF) (m : Member E) (t : E)
   (a : Nat) (rng : RNG), mf.custom n = none →
   mutateH mf (.custom n) scale m t a rng =
@@ -67,6 +67,78 @@ theorem unknown_mutation_holds : unknown_mutation := by
   rfl
 
 /-! ## Backsolve -/
+
+/-- The eligibility guards at `src/Mutate.jl:773-780` impose no degree bound
+beyond excluding leaves. -/
+def backsolve_precheck_degree : Prop := ∀ (b : BS (Tree JF)) (t : Tree JF),
+  b.leaf t = (t.degree == 0) → 0 < t.degree →
+  b.isExpression = true → b.sharing = false → b.hasTarget = true → b.hasOps = true →
+  ∀ trace, backsolvePrecheck b t trace = none
+
+theorem backsolve_precheck_degree_holds : backsolve_precheck_degree := by
+  intro b t hleaf hdegree hex hsharing htarget hops trace
+  have h := Nat.ne_of_gt hdegree
+  simp [backsolvePrecheck, earlyBacksolveRejection, hleaf, h, hex, hsharing, htarget, hops]
+
+/-- The first sampled node is tested for valid inversion rows before budgeting or
+fitting (`src/Mutate.jl:788-801`). Too few rows consumes only the sampler's draws and
+one dataset fraction, then retries on the untouched tree with no cached setup. -/
+def backsolve_first_inversion : Prop := ∀ (E : Type) (b : BS E) (pm : Member E) (t : E)
+  (rng : RNG) (remaining node draws : Nat),
+  earlyBacksolveRejection b t = none → b.nodeAttempts = remaining + 1 →
+  b.nodeOf t rng = (node, draws) → b.validRows t node < b.minValidRows →
+  backsolveH b pm t rng =
+    bsLoop b pm.cost remaining t none (weightAdd (.fin 0) b.frac) (adv rng draws)
+
+theorem backsolve_first_inversion_holds : backsolve_first_inversion := by
+  intro E b pm t rng remaining node draws hpre hattempts hnode hvalid
+  simp [backsolveH, hpre, hattempts, bsLoop, hnode, hvalid]
+
+private def wideTree : Tree JF := .branch 1 [.feature 1, .feature 2, .feature 3, .feature 4]
+
+private def wideBacksolve : BS (Tree JF) where
+  isExpression := true
+  leaf := fun t => t.degree == 0
+  sharing := false
+  hasTarget := true
+  hasOps := true
+  parentComplexity := 5
+  minValidRows := 1
+  nodeAttempts := 1
+  curmaxsize := 5
+  nodeOf := fun _ rng => ((rng.indexDraws 3 rng.cursor).val + 2, 1)
+  validRows := fun _ node => if node = 2 then 0 else 1
+  nodeComplexity := fun _ _ => 1
+  setupEvaluated := fun _ _ _ => (0, 0)
+  fit := fun _ _ _ _ _ => (none, 1)
+  sub := fun _ _ => .feature 1
+  splice := fun t _ _ => t
+  complexity := fun t => t.size
+  constraints := fun _ _ => true
+  evalCost := fun _ => (.fin 0, .fin 0)
+  frac := .fin 1
+
+private def wideParent : Member (Tree JF) := ⟨wideTree, .fin 1, .fin 1, 0, 0, 0, 5⟩
+
+example : wideTree.degree = 4 ∧
+    backsolvePrecheck wideBacksolve wideTree (some ⟨"", "", ""⟩) = none :=
+  ⟨rfl, rfl⟩
+
+example :
+    let rng : RNG := { draws := fun _ => 0 }
+    backsolveH wideBacksolve wideParent wideTree rng =
+      ({ out := .tree wideTree, evals := .fin 1, imm := false, success := false },
+        { rng with cursor := 1 }) := by
+  dsimp only
+  rw [backsolve_first_inversion_holds _ _ _ _ _ 0 2 1 rfl rfl rfl (by decide)]
+  have h : weightAdd (.fin 0) (.fin 1) = .fin 1 := by decide +kernel
+  simp only [bsLoop, wideBacksolve, h, adv]
+
+example :
+    let rng : RNG := { draws := fun _ => 0
+                       indexDraws := fun n _ => ⟨min 1 n, Nat.lt_succ_of_le (Nat.min_le_right _ _)⟩ }
+    (backsolveH wideBacksolve wideParent wideTree rng).2.cursor = 2 :=
+  rfl
 
 section
 variable {E : Type}

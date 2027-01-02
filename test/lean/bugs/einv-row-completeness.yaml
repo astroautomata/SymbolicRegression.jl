@@ -1,0 +1,39 @@
+id: einv-row-completeness
+title: An unavailable user inverse can clear other rows
+priority: P2
+kind: wrong-result
+area: Backsolve
+files: [src/EvaluateInverse.jl, src/InverseFunctions.jl]
+functions: [eval_inverse_tree_array_masked, degn_invert!, approx_inverse]
+summary: |
+  One row of a four-argument tree inverts successfully alone. In a batch, another row supplies a NaN sibling and the user callback returns NoInverse. Both rows are marked invalid.
+likelihood: |
+  Requires backsolve with a user inverse whose availability depends on fixed argument values. The same batch behavior is possible for a binary Fix1 or Fix2 inverse.
+maybe_intended: |
+  The docstring calls a missing inverse a structural failure. Clearing the mask is consistent with that convention when inverse availability depends only on the operator and slot.
+reproducer: |
+  Run julia --project=repro repro/einv-row-completeness.jl from test/lean after instantiating the reproducer project.
+runtime:
+  julia_version: "1.13.4"
+  sr_commit: "30ca02bca1ac2dbc248ee7f21fb41e4c42289412"
+  de_version: "2.13.0"
+  output: |
+    one row: ([8.0], Bool[1])
+    both rows: ([8.0, 17.0], Bool[0, 0])
+    REPRODUCED einv-row-completeness
+expected: |
+  Under a per-row completeness contract, the mask is [true, false] and the first row retains its inverted value 8.0.
+promised_by: |
+  A per-row completeness reading of the masked inversion docstring at src/EvaluateInverse.jl:102-120.
+cause: |
+  src/EvaluateInverse.jl:266-280,301-306: The sibling check masks the second row, but degn_invert! visits it anyway. A single nothing from approx_inverse returns false and causes the caller to replace the entire mask.
+possible_fix: ""
+duplicates:
+  issues: []
+  queries:
+    - "gh search issues 'NoInverse backsolve' --repo astroautomata/SymbolicRegression.jl"
+    - "gh search issues 'backsolve sibling' --repo astroautomata/SymbolicRegression.jl"
+lean:
+  property: SymReg.Backsolve.unconditionalRowCompleteness
+  theorem: SymReg.Backsolve.unconditionalRowCompleteness_refuted
+covers: []

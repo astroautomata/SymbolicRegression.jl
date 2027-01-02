@@ -1,3 +1,50 @@
+@testitem "Masked inverse of n-ary operators" tags = [:part1] begin
+    using DynamicExpressions: Node, OperatorEnum
+    using SymbolicRegression.EvaluateInverseModule: eval_inverse_tree_array_masked
+    using SymbolicRegression.InverseFunctionsModule: FitExcept, InverseFunctions
+
+    quad(a, b, c, d) = (a - b) + c + d
+    function InverseFunctions.inverse(f::FitExcept{I,typeof(quad)}) where {I}
+        a, b, c, d = f.args
+        I == 1 && return y -> ((y - d) - c) + b
+        I == 2 && return y -> a - ((y - d) - c)
+        I == 3 && return y -> (y - d) - (a - b)
+        return y -> y - ((a - b) + c)
+    end
+
+    X = Float64[
+        2 4 0 2
+        3 0 4 3
+        5 6 7 NaN
+        7 8 9 10
+    ]
+    y = Float64[17, 14, 15, 19]
+    # `missing` marks invalid rows, where the returned value is unspecified.
+    cases = (
+        (fma, ([4, missing, 2, missing], [6, 2, missing, missing], [11, 14, 15, 13])),
+        (
+            quad,
+            ([8, 0, 3, missing], [-3, 4, 1, missing], [11, 2, 10, 10], [13, 4, 12, missing]),
+        ),
+    )
+    for (op, expected_by_slot) in cases
+        degree = length(expected_by_slot)
+        operators = OperatorEnum(degree => (op,); define_helper_functions=false)
+        children = ntuple(i -> Node{Float64,degree}(; feature=i), degree)
+        tree = Node{Float64,degree}(; op=1, children)
+        for (slot, expected) in enumerate(expected_by_slot)
+            @testset "$op slot $slot" begin
+                values, valid = eval_inverse_tree_array_masked(
+                    tree, X, operators, children[slot], y
+                )
+                expected_valid = map(!ismissing, expected)
+                @test valid == expected_valid
+                @test values[expected_valid] == collect(skipmissing(expected))
+            end
+        end
+    end
+end
+
 @testitem "Test backsolve mutation" tags = [:part1] begin
     using SymbolicRegression
     using SymbolicRegression.InverseFunctionsModule: approx_inverse

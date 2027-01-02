@@ -5,8 +5,8 @@ import SymReg.Backsolve.Library
 import DynExpr.Registry.Types
 
 /-!
-Backsolve at SR upstream/master edbe678e: `src/InverseFunctions.jl`, `src/EvaluateInverse.jl`,
-`src/Backsolve.jl`. Scalars are DE's `JF` (exact rationals, `NaN`, `±Inf`) in the inverse
+Backsolve: `src/InverseFunctions.jl`, `src/EvaluateInverse.jl`, `src/Backsolve.jl`.
+Scalars are DE's `JF` (exact rationals, `NaN`, `±Inf`) in the inverse
 model and exact rationals in the numerical core, without rounding, overflow or signed zero.
 Base/SpecialFunctions functions, `sqrt`, the Cholesky solve, `eval_tree_array`,
 `compute_complexity` and `hash` are arbitrary functions with facts stated as hypotheses. The
@@ -17,14 +17,12 @@ covered by `mut-backsolve-rewrite` and the MutateGen backsolve entries.
 namespace SymReg.Backsolve
 open DynExpr DynExpr.Registry
 
-/-- Whether `approx_inverse(f, Val(I), args)` exists depends only on the operator and the
-position, never on the fixed argument values (dispatch on the type of `Fix1`/`Fix2`/`FitExcept`,
-`src/InverseFunctions.jl:45-150`). -/
+/-- For the modeled built-ins, a slot's inverse availability is independent of the values
+fixed by `Fix1`, `Fix2`, or `FitExcept` (`src/InverseFunctions.jl:65-155`). -/
 def inverseByType : Prop :=
-  ∀ (L : Lib) (o : Op) (i : Nat) (a b : List JF),
-    (approxInv L (route o i a)).isSome = (approxInv L (route o i b)).isSome
+  ∀ (L : Lib) (op : Op), op.IsBuiltin → StableInverseAvailability L op
 
-theorem inverseByType_holds : inverseByType := approxInv_route_isSome
+theorem inverseByType_holds : inverseByType := builtinInverseAvailability
 
 def entries : List Entry := [
   { id := "inv-routing", juliaFile := "src/InverseFunctions.jl",
@@ -34,10 +32,10 @@ def entries : List Entry := [
     status := .proven, prop := ``routing, thm := some ``routing_holds },
   { id := "inv-dispatch-type", juliaFile := "src/InverseFunctions.jl",
     juliaFns := ["approx_inverse"],
-    statement := "For SR's explicit methods, inverse availability is independent of fixed values at fixed argument types. Delegated lookup retains the returned inverse or NoInverse, or propagates the lookup exception."
-    preconditions := "Legal positions and argument tuples; fixed argument types for the explicit method comparison."
-    status := .todo, prop := ``inverseByType
-    notes := "The explicit overload proof is available. The delegated lookup still needs a value-sensitive effectful result, plus re-proof of row masking when availability varies across rows." },
+    statement := "For the modeled built-in operators, including fma, inverse availability at each slot is independent of the argument values."
+    preconditions := "The operator is a modeled built-in."
+    status := .proven, prop := ``inverseByType, thm := some ``inverseByType_holds
+    notes := "User callbacks can return NoInverse for particular values. The model represents that case; exceptions during delegated lookup remain unmodeled." },
   { id := "inv-exact-right", juliaFile := "src/InverseFunctions.jl",
     juliaFns := ["approx_inverse"],
     statement := "For neg, inv, Fix1/Fix2 of +, -, * with a finite fixed argument and FitExcept of fma with finite arguments, approx_inverse exists and is a right inverse wherever it returns a finite value.",
@@ -65,18 +63,34 @@ def entries : List Entry := [
       "_eval_inverse_tree_array_masked", "inner_dispatch_degn_masked", "dispatch_degn_masked", "degn_invert!",
       "ResultOk", "ResultMasked", "_masked_eval_context", "_masked_eval_kws", "_reset_eval_buffer!"],
     statement := "On normal return, masked inversion marks row r valid exactly when the target, every inverse step from the root to the node and every sibling value on the path are finite at r (with invertible operators), and returns the inverted value at valid rows. The unmasked wrapper returns the same values with all(valid).",
-    preconditions := "Plain Node of degree <= 2, early_exit=false evaluation; y has one entry per sample.",
+    preconditions := "Unshared Node of any arity, typed core sibling evaluation with early_exit=false, one target per sample, and value-independent inverse availability at each slot. The modeled built-ins, including fma, meet the availability condition.",
     status := .proven, prop := ``maskedRowSpec, thm := some ``maskedRowSpec_holds },
+  { id := "einv-masked-row-sound", juliaFile := "src/EvaluateInverse.jl",
+    juliaFns := ["eval_inverse_tree_array_masked", "degn_invert!"],
+    statement := "Every row marked valid agrees with the per-row inversion even when a user callback's inverse availability depends on its arguments. Missing inverses can discard valid rows, never create a false positive relative to the per-row inversion.",
+    preconditions := "Unshared Node of any arity, typed core sibling evaluation with early_exit=false, one target per sample, and normal return.",
+    status := .proven, prop := ``maskedRowSound, thm := some ``maskedRowSound_holds },
+  { id := "einv-row-completeness", juliaFile := "src/EvaluateInverse.jl",
+    juliaFns := ["eval_inverse_tree_array_masked", "dispatch_degn_masked", "degn_invert!"],
+    statement := "A row that succeeds alone stays valid when another row has no inverse for the same operator and slot.",
+    preconditions := "Unshared Node of any arity, typed core sibling evaluation with early_exit=false, one target per sample, and normal return.",
+    status := .refuted, prop := ``unconditionalRowCompleteness, thm := some ``unconditionalRowCompleteness_refuted
+    notes := "A four-argument user inverse returns NoInverse for a NaN sibling. The row loop reaches the rejected row anyway and clears every mask bit." },
   { id := "einv-structural-failure", juliaFile := "src/EvaluateInverse.jl",
     juliaFns := ["eval_inverse_tree_array_masked"],
     statement := "On normal return, an absent node or a missing inverse on its path yields an all-false mask. An earlier sibling evaluation or inversion may throw.",
-    preconditions := "As einv-masked-row-spec.",
+    preconditions := "As einv-masked-row-sound; inverse availability may depend on the argument values.",
     status := .proven, prop := ``structuralFailure, thm := some ``structuralFailure_holds },
   { id := "einv-right-inverse-reproduces", juliaFile := "src/EvaluateInverse.jl",
     juliaFns := ["eval_inverse_tree_array_masked"],
     statement := "With operators whose inverses are right inverses wherever finite, replacing the node by a valid row's inverted value reproduces the target at that row.",
-    preconditions := "Well-formed tree; RightInvOps hypothesis (witnessed by the empty operator set).",
+    preconditions := "Well-formed unshared tree of any maximum degree, one target per sample, normal return, and the local RightInvOps law. Inverse availability may depend on argument values.",
     status := .proven, prop := ``rightInverseReproduces, thm := some ``rightInverseReproduces_holds },
+  { id := "einv-exact-ops-reproduce", juliaFile := "src/EvaluateInverse.jl",
+    juliaFns := ["eval_inverse_tree_array_masked"],
+    statement := "With neg, inv, +, -, *, fma and the user-defined quad(a, b, c, d) = (a - b) + c + d, replacing the selected node by a valid row's inverted value reproduces its target.",
+    preconditions := "Exact arithmetic, well-formed unshared tree in this operator enum, one target per sample, and normal return. No local inverse law is assumed.",
+    status := .proven, prop := ``exactOpsReproduces, thm := some ``exactOpsReproduces_holds },
   { id := "einv-mask-sound", juliaFile := "src/EvaluateInverse.jl",
     juliaFns := ["eval_inverse_tree_array_masked", "dispatch_degn_masked"],
     statement := "With SR's own operators, every row the mask marks valid is reproduced by the rewritten tree.",
