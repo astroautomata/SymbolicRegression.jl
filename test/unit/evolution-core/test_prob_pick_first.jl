@@ -50,3 +50,36 @@
 
     println("Passed.")
 end
+
+@testitem "Tournament selection handles Inf and NaN costs" begin
+    using SymbolicRegression
+    using SymbolicRegression.PopulationModule:
+        _best_of_sample, get_tournament_selection_weights, StatsBase
+    using Random
+
+    options = Options(;
+        default_plugins=(), tournament_selection_p=0.5, tournament_selection_n=4
+    )
+    dataset = Dataset([1.0 2.0], [1.0, 2.0])
+    members = map([NaN, Inf, 1.0, 1.0]) do cost
+        member = PopMember(dataset, Node{Float64}(; feature=1), options; deterministic=false)
+        member.cost = cost
+        return member
+    end
+
+    weights = get_tournament_selection_weights(options)
+    expected = members[[3, 4, 2, 1]]
+    seen = falses(4)
+    for seed in 1:256
+        Random.seed!(seed)
+        place = StatsBase.sample(weights)
+        seen[place] && continue
+        seen[place] = true
+        for idxs in ([1, 2, 3, 4], [2, 1, 3, 4])
+            Random.seed!(seed)
+            @test _best_of_sample(members, idxs, options; plugin_states=()) ===
+                expected[place]
+        end
+    end
+    @test all(seen)
+end

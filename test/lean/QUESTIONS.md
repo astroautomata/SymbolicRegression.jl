@@ -839,14 +839,13 @@ Modelled as written. `pre-invalid-mode-diagnostic` refutes Reading A with `do_pr
 - `src/scripts/fromfile_to_modules.sh` is a historical one-off source migration relying on external `vims` and destructive filesystem rewriting, not loaded by the package. It has no callable SR runtime semantics and no in-scope stable replacement specification.
 - `src/scripts/apply_deprecates.py` is a historical one-off migration targeting nonexistent uppercase `src/Deprecates.jl` and one-line macro declarations, while the current source is lowercase and multiline. It is not loaded by the package. Its external filesystem rewrite is excluded rather than treating an obsolete developer script as a runtime API.
 
-## Q73. NaNs and sentinel values in fast selection
+## Q73. NaNs and infinities in tournament selection
 
-`src/Utils.jl:106-143`.
+`src/Population.jl:200-224`.
 
-- Reading A: fast selection is intended only for finite losses strictly below typemax(T).
-- Reading B: the documented bottom-k and findmin operations should retain Base ordering and return actual input indices for every legal floating input, including NaN and Inf.
-
-Modelled as written, with Reading B's total selection contract refuted: findmin_fast([1.0,NaN,0.0]) returns (0.0,3) instead of Base's (NaN,2), and bottomk_fast([0.0,Inf],2) returns indices [1,1] for values [0.0,Inf]. Neither public function documents a finite-only precondition.
+First place puts NaN last and keeps the earlier member on ties, including signed
+zeros. Lower places use `isless`; the ranked loop fills the buffer before comparing
+with the current k-th cost.
 
 ## Q74. Tiny positive Poisson rates
 
